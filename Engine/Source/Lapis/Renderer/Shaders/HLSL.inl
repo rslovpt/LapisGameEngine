@@ -506,12 +506,14 @@ float4 PSMain(FSOut i) : SV_Target {
 inline const char* UI = LAPIS_HLSL_PRELUDE R"(
 cbuffer CB0 : register(b0) { float4 u_Screen; };
 Texture2D t0 : register(t0);
+Texture2D t1 : register(t1);
 struct VSIn {
     float2 Pos    : ATTRIB0;
     float2 UV     : ATTRIB1;
     float4 Color  : ATTRIB2;
     float4 Rect   : ATTRIB3;
     float4 Params : ATTRIB4;
+    float4 Clip   : ATTRIB5;
 };
 struct VSOut {
     float4 Pos    : SV_Position;
@@ -519,10 +521,12 @@ struct VSOut {
     float4 Color  : TEXCOORD1;
     float4 Rect   : TEXCOORD2;
     float4 Params : TEXCOORD3;
+    float4 Clip   : TEXCOORD4;
+    float2 Pixel  : TEXCOORD5;
 };
 VSOut VSMain(VSIn i) {
     VSOut o;
-    o.UV = i.UV; o.Color = i.Color; o.Rect = i.Rect; o.Params = i.Params;
+    o.UV = i.UV; o.Color = i.Color; o.Rect = i.Rect; o.Params = i.Params; o.Clip = i.Clip; o.Pixel = i.Pos;
     o.Pos = ClipFix(float4(i.Pos.x / u_Screen.x * 2.0 - 1.0, 1.0 - i.Pos.y / u_Screen.y * 2.0, 0.0, 1.0));
     return o;
 }
@@ -531,7 +535,9 @@ float RoundedBox(float2 p, float2 halfSize, float r) {
     return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
 }
 float4 PSMain(VSOut i) : SV_Target {
+    if (i.Pixel.x < i.Clip.x || i.Pixel.y < i.Clip.y || i.Pixel.x >= i.Clip.z || i.Pixel.y >= i.Clip.w) discard;
     float mode = i.Params.y;
+    if (mode > 3.5) return t1.Sample(sLinearClamp, i.UV) * i.Color;
     float alpha;
     if (mode < 0.5) {
         float d = t0.Sample(sLinearClamp, i.UV).r;

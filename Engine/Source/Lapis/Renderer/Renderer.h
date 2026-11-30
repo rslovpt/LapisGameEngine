@@ -67,6 +67,11 @@ public:
     bool Init(RHI::Device& device, u32 width, u32 height, u32 msaaSamples = 4);
     void Shutdown();
     void Resize(u32 width, u32 height);
+    // Where the finished image goes in the window, in pixels (origin top-left).
+    // Internal targets follow the rectangle's size. Default: the whole window.
+    void SetOutputRect(i32 x, i32 y, u32 width, u32 height);
+    u32  GetOutputWidth() const { return m_Width; }
+    u32  GetOutputHeight() const { return m_Height; }
     void SetMSAA(u32 samples);          // recreates the HDR target
     u32  GetMSAA() const { return m_Samples; }
 
@@ -130,7 +135,9 @@ private:
     RHI::BufferView BuildBatches(const std::vector<const DrawItem*>& items, std::vector<Batch>& out);
 
     RHI::Device* m_Device = nullptr;
-    u32 m_Width = 0, m_Height = 0;               // output (window) size
+    u32 m_Width = 0, m_Height = 0;               // output size
+    i32 m_OutX = 0, m_OutY = 0;                  // output position in the window (pixels)
+    void BeginOutputPass(RHI::RenderTargetHandle rt);   // rt = {} -> window, limited to the output rect
     u32 m_RenderWidth = 0, m_RenderHeight = 0;   // internal size (render scale)
     u32 m_Samples = 4;
 

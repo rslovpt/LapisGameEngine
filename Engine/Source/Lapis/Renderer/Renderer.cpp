@@ -174,6 +174,20 @@ void Renderer::Resize(u32 width, u32 height) {
     CreatePostTargets();
 }
 
+void Renderer::SetOutputRect(i32 x, i32 y, u32 width, u32 height) {
+    m_OutX = x;
+    m_OutY = y;
+    width = std::max(width, 1u);
+    height = std::max(height, 1u);
+    if (width != m_Width || height != m_Height) Resize(width, height);
+}
+
+void Renderer::BeginOutputPass(RHI::RenderTargetHandle rt) {
+    m_Device->BeginPass(rt);
+    if (!rt && (m_OutX != 0 || m_OutY != 0)) m_Device->SetViewport(m_OutX, m_OutY, m_Width, m_Height);
+    else if (!rt) m_Device->SetViewport(0, 0, m_Width, m_Height);
+}
+
 // (Re)creates every resolution-dependent target. Unchanged targets are kept.
 void Renderer::CreatePostTargets() {
     using RHI::Format;
@@ -529,7 +543,7 @@ void Renderer::PostPass() {
     c.C = Vec4(gs.ChromaticAberration, bloom ? gs.BloomIntensity : 0.0f, gs.AmbientOcclusion ? gs.AOIntensity : 0.0f,
                gs.MotionBlur && m_HasPrevFrame ? gs.MotionBlurStrength : 0.0f);
     c.D = Vec4(m_Time, 0, 0, 0);
-    m_Device->BeginPass(fxaa || upscale || sharpen ? m_LDR[0].RT : RHI::RenderTargetHandle{});
+    BeginOutputPass(fxaa || upscale || sharpen ? m_LDR[0].RT : RHI::RenderTargetHandle{});
     m_Device->SetPipeline(m_P.Composite);
     m_Device->SetConstants(0, &c, sizeof(c));
     m_Device->SetTexture(0, m_Resolve.Color, RHI::Sampler::LinearClamp);
@@ -544,7 +558,7 @@ void Renderer::PostPass() {
     if (fxaa) {
         const bool last = !upscale && !sharpen;
         ShaderTypes::Texel cb{Vec4(1.0f / (float)m_RenderWidth, 1.0f / (float)m_RenderHeight, 0, 0)};
-        m_Device->BeginPass(last ? RHI::RenderTargetHandle{} : m_LDR[1].RT);
+        BeginOutputPass(last ? RHI::RenderTargetHandle{} : m_LDR[1].RT);
         m_Device->SetPipeline(m_P.FXAA);
         m_Device->SetConstants(0, &cb, sizeof(cb));
         m_Device->SetTexture(0, current->Color, RHI::Sampler::LinearClamp);
@@ -557,7 +571,7 @@ void Renderer::PostPass() {
         const bool down = m_RenderWidth > m_Width;
         const float mode = down || gs.Upscaler == GraphicsSettings::UpscaleBilinear ? 0.0f : 1.0f;
         ShaderTypes::Upscale cb{Vec4((float)m_RenderWidth, (float)m_RenderHeight, mode, 0)};
-        m_Device->BeginPass(sharpen ? m_Out.RT : RHI::RenderTargetHandle{});
+        BeginOutputPass(sharpen ? m_Out.RT : RHI::RenderTargetHandle{});
         m_Device->SetPipeline(m_P.Upscale);
         m_Device->SetConstants(0, &cb, sizeof(cb));
         m_Device->SetTexture(0, current->Color, RHI::Sampler::LinearClamp);
@@ -567,7 +581,7 @@ void Renderer::PostPass() {
     }
     if (sharpen) {
         ShaderTypes::Sharpen cb{Vec4(1.0f / (float)current->Width, 1.0f / (float)current->Height, gs.Sharpness, 0)};
-        m_Device->BeginPass({});
+        BeginOutputPass({});
         m_Device->SetPipeline(m_P.Sharpen);
         m_Device->SetConstants(0, &cb, sizeof(cb));
         m_Device->SetTexture(0, current->Color, RHI::Sampler::LinearClamp);

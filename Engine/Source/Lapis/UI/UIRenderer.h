@@ -12,6 +12,7 @@
 #include "Lapis/Core/Base.h"
 #include "Lapis/Math/Math.h"
 #include "Lapis/RHI/RHI.h"
+#include "Lapis/UI/Icons.h"
 
 namespace Lapis {
 
@@ -32,6 +33,15 @@ public:
     void Rect(float x, float y, float w, float h, const Vec4& color, float radius = 0.0f);
     void RectOutline(float x, float y, float w, float h, const Vec4& color, float thickness = 1.0f, float radius = 0.0f);
     void Shadow(float x, float y, float w, float h, float radius, float softness, const Vec4& color);
+
+    // Editor icons (Lapis/UI/Icons.h), drawn size x size, multiplied by tint.
+    void IconImage(Icon icon, float x, float y, float size, const Vec4& tint = Vec4(1.0f));
+
+    // Clipping: everything drawn until PopClip is cut to the rectangle
+    // (intersected with the enclosing clip). Logical UI units.
+    void PushClip(float x, float y, float w, float h);
+    void PopClip();
+    Vec4 CurrentClip() const;      // x, y, w, h in logical units
 
     // Default font size is 1.0 = 15 UI units. y is the top of the line.
     // Returns the x position after the text.
@@ -56,7 +66,8 @@ private:
         float X, Y, U, V;
         float R, G, B, A;
         float LocalX, LocalY, RectW, RectH;   // pixel position inside the rect + rect size (pixels)
-        float Radius, Mode, Param, Pad;       // Mode: 0 text, 1 fill, 2 outline (Param = thickness), 3 shadow (Param = softness)
+        float Radius, Mode, Param, Pad;       // Mode: 0 text, 1 fill, 2 outline (Param = thickness), 3 shadow (Param = softness), 4 icon
+        float ClipX0, ClipY0, ClipX1, ClipY1; // pixels
     };
     void Quad(size_t at, float x, float y, float w, float h, float u0, float v0, float u1, float v1,
               const Vec4& c, float mode, float radius, float param, float grow = 0.0f);
@@ -65,6 +76,8 @@ private:
     RHI::Device*        m_Device = nullptr;
     RHI::PipelineHandle m_Pipeline;
     RHI::TextureHandle  m_FontTexture;
+    RHI::TextureHandle  m_IconTexture;
+    std::vector<Vec4>   m_ClipStack;      // pixels: x0, y0, x1, y1
     u32   m_Width = 1, m_Height = 1;
     float m_Scale = 1.0f, m_LogicalW = 1.0f, m_LogicalH = 1.0f;
 };

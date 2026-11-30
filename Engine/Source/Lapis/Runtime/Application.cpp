@@ -10,6 +10,7 @@
 #include "Lapis/Scripting/ScriptEngine.h"
 
 #include <atomic>
+#include <cmath>
 #include <csignal>
 #include <thread>
 
@@ -61,6 +62,8 @@ bool Application::Init() {
         m_Spec.GraphicsAPI = RHI::API::OpenGL;
     }
     m_UI = CreateScope<UIContext>(m_UIRenderer);
+    m_UI->GetClipboard = [this] { return m_Window ? m_Window->GetClipboardText() : std::string(); };
+    m_UI->SetClipboard = [this](const std::string& text) { if (m_Window) m_Window->SetClipboardText(text); };
     return true;
 }
 
@@ -119,7 +122,7 @@ void Application::HandleEvent(Event& e) {
     d.Dispatch<WindowCloseEvent>([this](WindowCloseEvent&) { m_Running = false; return true; });
     d.Dispatch<WindowResizeEvent>([this](WindowResizeEvent& r) {
         m_Minimized = r.Width == 0 || r.Height == 0;
-        if (!m_Minimized) m_Renderer.Resize(r.Width, r.Height);
+        // The renderer follows GetSceneViewport() every frame (Frame()).
         return false;
     });
     if (!e.Handled) OnEvent(e);
@@ -239,7 +242,24 @@ void Application::Frame(float dt) {
     if (m_Minimized) { if (m_Scene) { m_Scene->TakeHud(); m_Scene->Perf = perf; } return; }
     phase.Reset();
     m_Device->BeginFrame(m_Window->GetWidth(), m_Window->GetHeight());
-    const float aspect = m_Window->GetAspect();
+    // Scene output rectangle (the editor docks the viewport between panels).
+    float aspect = m_Window->GetAspect();
+    {
+        const float s = GetUIScale();
+        const Vec4 vp = GetSceneViewport();
+        const i32 x = (i32)std::lround(vp.x * s), y = (i32)std::lround(vp.y * s);
+        const u32 w = (u32)std::max(1L, std::lround(vp.z * s)), h = (u32)std::max(1L, std::lround(vp.w * s));
+        const bool full = x == 0 && y == 0 && w == m_Window->GetWidth() && h == m_Window->GetHeight();
+        m_Renderer.SetOutputRect(x, y, w, h);
+        aspect = (float)w / (float)h;
+        if (!full) {   // the area around the viewport is covered by UI; clear it anyway
+            RHI::ClearValues clear;
+            clear.Color = true;
+            clear.Rgba[0] = clear.Rgba[1] = clear.Rgba[2] = 0.12f;
+            m_Device->BeginPass({}, clear);
+            m_Device->EndPass();
+        }
+    }
     if (m_Scene) {
         m_Scene->OnRender(m_Renderer, aspect, GetCameraOverride(), m_Accumulator / m_Spec.FixedTimestep);
     } else {
@@ -252,7 +272,7 @@ void Application::Frame(float dt) {
     OnRender();
     m_Renderer.EndFrame();
 
-    m_UI->BeginFrame(m_Window->GetWidth(), m_Window->GetHeight(), GetUIScale());
+    m_UI->BeginFrame(m_Window->GetWidth(), m_Window->GetHeight(), GetUIScale(), dt);
     if (m_Scene) {
         for (const auto& cmd : m_Scene->TakeHud()) {
             if (cmd.IsText) m_UI->TextOverlay(hudRect.x + cmd.X, hudRect.y + cmd.Y, cmd.Text, cmd.Color, cmd.Scale);

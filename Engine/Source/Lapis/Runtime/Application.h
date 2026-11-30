@@ -94,6 +94,13 @@ protected:
         return {0, 0, m_Window->GetWidth() / s, m_Window->GetHeight() / s};
     }
 
+    // Rectangle (x, y, w, h) in UI units the 3D scene is rendered into.
+    // Default: the whole window. The editor docks it between its panels.
+    virtual Vec4 GetSceneViewport() {
+        const float s = GetUIScale();
+        return {0, 0, m_Window->GetWidth() / s, m_Window->GetHeight() / s};
+    }
+
     // Camera override for the scene (e.g. an editor camera). nullptr = scene camera.
     virtual const CameraView* GetCameraOverride() { return nullptr; }
 

@@ -1,9 +1,11 @@
 #include "Lapis/UI/UIRenderer.h"
 
+#include <algorithm>
 #include <cstring>
 
 #include "Lapis/Core/Log.h"
 #include "Lapis/UI/FontData.h"
+#include "Lapis/UI/IconData.h"
 
 namespace Lapis {
 
@@ -29,7 +31,8 @@ bool UIRenderer::Init(RHI::Device& device) {
     pd.Shader = "UI";
     pd.Name = "UI";
     pd.Attributes = {{0, 0, RHI::AttribFormat::Float2, 0},  {1, 0, RHI::AttribFormat::Float2, 8}, {2, 0, RHI::AttribFormat::Float4, 16},
-                     {3, 0, RHI::AttribFormat::Float4, 32}, {4, 0, RHI::AttribFormat::Float4, 48}};
+                     {3, 0, RHI::AttribFormat::Float4, 32}, {4, 0, RHI::AttribFormat::Float4, 48},
+                     {5, 0, RHI::AttribFormat::Float4, 64}};
     pd.Strides[0] = sizeof(UIVertex);
     pd.Blend = RHI::BlendMode::Alpha;
     pd.ColorFormat = RHI::Format::RGBA8;
@@ -59,15 +62,72 @@ bool UIRenderer::Init(RHI::Device& device) {
     td.Data = pixels.data();
     td.Name = "FontAtlas";
     m_FontTexture = device.CreateTexture(td);
+
+    // Icon atlas: base64 -> RLE -> RGBA.
+    {
+        std::vector<u8> rle;
+        acc = 0;
+        bits = 0;
+        for (int chunk = 0; chunk < IconData::ChunkCount; ++chunk) {
+            for (const char* p = IconData::Chunks[chunk]; *p; ++p) {
+                const int v = Base64Value(*p);
+                if (v < 0) continue;
+                acc = (acc << 6) | (u32)v;
+                bits += 6;
+                if (bits >= 8) { bits -= 8; rle.push_back(u8((acc >> bits) & 0xFF)); }
+            }
+        }
+        const size_t count = size_t(IconData::AtlasWidth) * IconData::AtlasHeight;
+        std::vector<u8> rgba(count * 4, 0);
+        size_t px = 0;
+        for (size_t i = 0; i < rle.size() && px < count;) {
+            if (rle[i] == 0 && i + 1 < rle.size()) { px += rle[i + 1]; i += 2; }
+            else if (rle[i] == 1 && i + 4 < rle.size()) { std::memcpy(&rgba[px * 4], &rle[i + 1], 4); ++px; i += 5; }
+            else break;
+        }
+        // Bleed colors into transparent pixels so filtered/mipmapped edges
+        // don't pick up black fringes.
+        const int W = IconData::AtlasWidth, H = IconData::AtlasHeight;
+        for (int pass = 0; pass < 4; ++pass) {
+            std::vector<u8> next = rgba;
+            for (int y = 0; y < H; ++y)
+                for (int x = 0; x < W; ++x) {
+                    u8* d = &next[(size_t(y) * W + x) * 4];
+                    if (d[3] != 0 || (d[0] | d[1] | d[2])) continue;
+                    int r = 0, g = 0, b = 0, n = 0;
+                    for (int dy = -1; dy <= 1; ++dy)
+                        for (int dx = -1; dx <= 1; ++dx) {
+                            const int nx = x + dx, ny = y + dy;
+                            if ((nx / IconData::Cell) != (x / IconData::Cell) || (ny / IconData::Cell) != (y / IconData::Cell)) continue;
+                            if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue;
+                            const u8* s = &rgba[(size_t(ny) * W + nx) * 4];
+                            if (s[3] == 0 && !(s[0] | s[1] | s[2])) continue;
+                            r += s[0]; g += s[1]; b += s[2]; ++n;
+                        }
+                    if (n) { d[0] = u8(r / n); d[1] = u8(g / n); d[2] = u8(b / n); }
+                }
+            rgba.swap(next);
+        }
+        RHI::TextureDesc id;
+        id.Width = (u32)W;
+        id.Height = (u32)H;
+        id.Fmt = RHI::Format::RGBA8;
+        id.Mipmaps = true;
+        id.Data = rgba.data();
+        id.Name = "IconAtlas";
+        m_IconTexture = device.CreateTexture(id);
+    }
     return true;
 }
 
 void UIRenderer::Shutdown() {
     if (m_Device) {
         if (m_FontTexture) m_Device->Destroy(m_FontTexture);
+        if (m_IconTexture) m_Device->Destroy(m_IconTexture);
         if (m_Pipeline) m_Device->Destroy(m_Pipeline);
     }
     m_FontTexture = {};
+    m_IconTexture = {};
     m_Pipeline = {};
     m_Device = nullptr;
 }
@@ -79,6 +139,7 @@ void UIRenderer::Begin(u32 width, u32 height, float scale) {
     m_LogicalW = m_Width / m_Scale;
     m_LogicalH = m_Height / m_Scale;
     m_Vertices.clear();
+    m_ClipStack.clear();
 }
 
 void UIRenderer::Quad(size_t at, float x, float y, float w, float h, float u0, float v0, float u1, float v1,
@@ -87,8 +148,10 @@ void UIRenderer::Quad(size_t at, float x, float y, float w, float h, float u0, f
     const float s = m_Scale;
     const float px = x * s - grow, py = y * s - grow, pw = w * s + 2 * grow, ph = h * s + 2 * grow;
     const float rw = w * s, rh = h * s;
+    const Vec4 clip = m_ClipStack.empty() ? Vec4(-1e9f, -1e9f, 1e9f, 1e9f) : m_ClipStack.back();
     auto v = [&](float qx, float qy, float u, float vv) {
-        return UIVertex{qx, qy, u, vv, c.x, c.y, c.z, c.w, qx - x * s, qy - y * s, rw, rh, radius * s, mode, param * s, 0};
+        return UIVertex{qx, qy, u, vv, c.x, c.y, c.z, c.w, qx - x * s, qy - y * s, rw, rh, radius * s, mode, param * s, 0,
+                        clip.x, clip.y, clip.z, clip.w};
     };
     const UIVertex q[6] = {v(px, py, u0, v0), v(px + pw, py, u1, v0), v(px + pw, py + ph, u1, v1),
                            v(px, py, u0, v0), v(px + pw, py + ph, u1, v1), v(px, py + ph, u0, v1)};
@@ -116,6 +179,31 @@ void UIRenderer::RectOutline(float x, float y, float w, float h, const Vec4& col
 void UIRenderer::Shadow(float x, float y, float w, float h, float radius, float softness, const Vec4& color) {
     float u, v; WhiteUV(u, v);
     Quad(size_t(-1), x, y, w, h, u, v, u, v, color, 3.0f, radius, softness, softness * 2.0f * m_Scale);
+}
+
+void UIRenderer::IconImage(Icon icon, float x, float y, float size, const Vec4& tint) {
+    const int i = (int)icon;
+    if (i < 0 || i >= (int)Icon::Count) return;
+    const float cw = (float)IconData::Cell / IconData::AtlasWidth, ch = (float)IconData::Cell / IconData::AtlasHeight;
+    const float u0 = (i % IconData::Columns) * cw, v0 = (i / IconData::Columns) * ch;
+    Quad(size_t(-1), x, y, size, size, u0, v0, u0 + cw, v0 + ch, tint, 4.0f, 0.0f, 0.0f);
+}
+
+void UIRenderer::PushClip(float x, float y, float w, float h) {
+    Vec4 c(x * m_Scale, y * m_Scale, (x + w) * m_Scale, (y + h) * m_Scale);
+    if (!m_ClipStack.empty()) {
+        const Vec4& p = m_ClipStack.back();
+        c = Vec4(std::max(c.x, p.x), std::max(c.y, p.y), std::min(c.z, p.z), std::min(c.w, p.w));
+    }
+    m_ClipStack.push_back(c);
+}
+
+void UIRenderer::PopClip() { if (!m_ClipStack.empty()) m_ClipStack.pop_back(); }
+
+Vec4 UIRenderer::CurrentClip() const {
+    if (m_ClipStack.empty()) return {0, 0, m_LogicalW, m_LogicalH};
+    const Vec4& c = m_ClipStack.back();
+    return {c.x / m_Scale, c.y / m_Scale, (c.z - c.x) / m_Scale, (c.w - c.y) / m_Scale};
 }
 
 size_t UIRenderer::ReserveRect() {
@@ -178,6 +266,7 @@ void UIRenderer::End(u32 /*targetFBO*/) {
     const Vec4 screen((float)m_Width, (float)m_Height, 0.0f, 0.0f);
     m_Device->SetConstants(0, &screen, sizeof(screen));
     m_Device->SetTexture(0, m_FontTexture, RHI::Sampler::LinearClamp);
+    m_Device->SetTexture(1, m_IconTexture, RHI::Sampler::LinearClamp);
     m_Device->SetVertexBuffer(0, m_Device->Transient(m_Vertices.data(), m_Vertices.size() * sizeof(UIVertex), sizeof(UIVertex)));
     m_Device->Draw((u32)m_Vertices.size());
     m_Device->EndPass();

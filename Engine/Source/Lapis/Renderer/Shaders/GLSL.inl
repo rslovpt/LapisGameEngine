@@ -519,12 +519,17 @@ layout(location = 1) in vec2 a_UV;
 layout(location = 2) in vec4 a_Color;
 layout(location = 3) in vec4 a_Rect;
 layout(location = 4) in vec4 a_Params;
+layout(location = 5) in vec4 a_Clip;
 out vec2 v_UV;
 out vec4 v_Color;
 out vec4 v_Rect;
 out vec4 v_Params;
+out vec4 v_Clip;
+out vec2 v_Pixel;
 void main() {
     v_UV = a_UV;
+    v_Clip = a_Clip;
+    v_Pixel = a_Pos;
     v_Color = a_Color;
     v_Rect = a_Rect;
     v_Params = a_Params;
@@ -537,14 +542,19 @@ in vec2 v_UV;
 in vec4 v_Color;
 in vec4 v_Rect;
 in vec4 v_Params;
+in vec4 v_Clip;
+in vec2 v_Pixel;
 uniform sampler2D t0;   // font atlas (R8)
+uniform sampler2D t1;   // icon atlas (RGBA)
 out vec4 o_Color;
 float RoundedBox(vec2 p, vec2 halfSize, float r) {
     vec2 q = abs(p) - halfSize + r;
     return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
 }
 void main() {
+    if (v_Pixel.x < v_Clip.x || v_Pixel.y < v_Clip.y || v_Pixel.x >= v_Clip.z || v_Pixel.y >= v_Clip.w) discard;
     float mode = v_Params.y;
+    if (mode > 3.5) { o_Color = texture(t1, v_UV) * v_Color; return; }
     float alpha;
     if (mode < 0.5) {
         float d = texture(t0, v_UV).r;

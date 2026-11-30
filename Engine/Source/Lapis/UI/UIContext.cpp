@@ -14,28 +14,44 @@ namespace {
     constexpr float PopupWidth = 250.0f;
 }
 
-void UIContext::BeginFrame(u32 width, u32 height, float scale) {
+void UIContext::BeginFrame(u32 width, u32 height, float scale, float dt) {
     m_R.Begin(width, height, scale);
     m_Width = m_R.GetWidth();
     m_Height = m_R.GetHeight();
+    m_Clock += (double)dt;
 
     m_Mouse = Input::GetMousePosition() / m_R.GetScale();
     m_MouseDown = Input::IsMouseDown(MouseButton::Left);
     m_MousePressed = Input::WasMousePressed(MouseButton::Left);
     m_MouseReleased = Input::WasMouseReleased(MouseButton::Left);
 
+    // Double click: two presses within 0.35 s close together.
+    m_DoubleClick = false;
+    if (m_MousePressed) {
+        m_DoubleClick = m_Clock - m_LastClickTime < 0.35 && Length(m_Mouse - m_LastClickPos) < 5.0f;
+        m_LastClickTime = m_DoubleClick ? -1.0 : m_Clock;
+        m_LastClickPos = m_Mouse;
+    }
+
     m_PrevHitRects = std::move(m_HitRects);
     m_HitRects.clear();
     m_PrevPopupRects = std::move(m_PopupRects);
     m_PopupRects.clear();
 
-    m_WantsMouse = !m_OpenPath.empty() || IsMessageOpen();
+    m_ModalPrev = m_ModalThisFrame;
+    m_ModalThisFrame = false;
+    m_InModal = false;
+    m_WantsMouse = !m_OpenPath.empty() || IsMessageOpen() || m_ModalPrev || m_Combo.ID != 0 || m_DragID != 0;
     for (const Rect& r : m_PrevHitRects) if (r.Contains(m_Mouse)) m_WantsMouse = true;
     for (const Rect& r : m_PrevPopupRects) if (r.Contains(m_Mouse)) m_WantsMouse = true;
 
     m_MenuClickConsumed = false;
     m_MenuStack.clear();
     m_BuildingPopup = false;
+    m_ItemActivated = false;
+    m_FocusSeen = false;
+    m_HoverKey.clear();
+    m_TooltipText.clear();
 }
 
 void UIContext::EndFrame(u32 targetFBO) {
@@ -45,18 +61,42 @@ void UIContext::EndFrame(u32 targetFBO) {
         for (const Rect& r : m_PopupRects) if (r.Contains(m_Mouse)) inside = true;
         if (!inside) m_OpenPath.clear();
     }
+    // A focused text field that wasn't drawn this frame loses focus.
+    if (m_FocusID && !m_FocusSeen) m_FocusID = 0;
+    // A drag whose widget disappeared before the mouse was released.
+    if (m_DragID && !m_MouseDown && !m_MouseReleased) m_DragID = 0;
+    if (m_Combo.ID) DrawComboPopup();
+
+    // Tooltip after hovering the same item for a moment.
+    if (m_HoverKey.empty() || m_HoverKey != m_TooltipKey) { m_TooltipKey = m_HoverKey; m_HoverStart = m_Clock; }
+    if (!m_TooltipText.empty() && m_Clock - m_HoverStart > 0.45 && !m_MouseDown) {
+        const float w = m_R.TextWidth(m_TooltipText) + 16, h = m_R.LineHeight() + 10;
+        float x = std::min(m_Mouse.x + 14, m_Width - w - 4), y = m_Mouse.y + 20;
+        if (y + h > m_Height) y = m_Mouse.y - h - 6;
+        m_R.Shadow(x + 1, y + 3, w, h, 4, 8, Style.ShadowColor);
+        m_R.Rect(x, y, w, h, {0.1f, 0.105f, 0.115f, 0.98f}, 4);
+        m_R.RectOutline(x, y, w, h, Style.FieldBorder, 1, 4);
+        m_R.Text(x + 8, y + 5, m_TooltipText, Style.Text);
+    }
     if (IsMessageOpen()) DrawMessage();
     m_R.End(targetFBO);
 }
 
 bool UIContext::Hovered(const Rect& r) const {
     if (IsMessageOpen()) return false;
+    if (m_ModalPrev && !m_InModal && !m_BuildingPopup) return false;   // a modal dialog blocks everything else
     if (!m_BuildingPopup)
         for (const Rect& p : m_PrevPopupRects) if (p.Contains(m_Mouse)) return false;
-    return r.Contains(m_Mouse);
+    if (!r.Contains(m_Mouse)) return false;
+    const Vec4 clip = m_R.CurrentClip();
+    return m_Mouse.x >= clip.x && m_Mouse.y >= clip.y && m_Mouse.x < clip.x + clip.z && m_Mouse.y < clip.y + clip.w;
 }
 
 bool UIContext::Clicked(const Rect& r) const { return m_MousePressed && Hovered(r); }
+
+bool UIContext::IsRightClicked(float x, float y, float w, float h) const {
+    return Input::WasMousePressed(MouseButton::Right) && Hovered({x, y, w, h});
+}
 
 // =============================================================================
 // Menu bar
@@ -135,6 +175,7 @@ void UIContext::EndMenu() {
     m_R.SetRect(lvl.Background, lvl.X, lvl.Y, lvl.W, h, Style.Popup, Style.PopupRounding);
     m_R.RectOutline(lvl.X, lvl.Y, lvl.W, h, Style.Border, 1.0f, Style.PopupRounding);
     m_PopupRects.push_back({lvl.X, lvl.Y, lvl.W, h});
+    if (lvl.Label.rfind("#popup:", 0) == 0) m_LastPopupHeight = h;
     m_BuildingPopup = !m_MenuStack.empty();
 }
 

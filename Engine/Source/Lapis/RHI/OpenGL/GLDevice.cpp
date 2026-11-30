@@ -331,6 +331,7 @@ public:
         glBindFramebuffer(GL_FRAMEBUFFER, fbo);
         glViewport(0, 0, (GLsizei)w, (GLsizei)h);
         glDisable(GL_SCISSOR_TEST);
+        m_PassHeight = h;
         GLbitfield mask = 0;
         if (clear.Color) { glColorMask(1, 1, 1, 1); glClearColor(clear.Rgba[0], clear.Rgba[1], clear.Rgba[2], clear.Rgba[3]); mask |= GL_COLOR_BUFFER_BIT; }
         if (clear.Depth) { glDepthMask(GL_TRUE); glClearDepth(clear.DepthValue); mask |= GL_DEPTH_BUFFER_BIT; }
@@ -338,6 +339,13 @@ public:
         m_Bound = nullptr;
     }
     void EndPass() override {}
+
+    void SetViewport(i32 x, i32 y, u32 width, u32 height) override {
+        const GLint gy = (GLint)m_PassHeight - y - (GLint)height;   // GL origin is bottom-left
+        glViewport(x, gy, (GLsizei)width, (GLsizei)height);
+        glScissor(x, gy, (GLsizei)width, (GLsizei)height);
+        glEnable(GL_SCISSOR_TEST);
+    }
 
     void SetPipeline(PipelineHandle h) override {
         GLPipeline* p = m_Pipelines.Get(h.ID);
@@ -480,6 +488,7 @@ private:
     Ring m_Constants, m_Vertices;
     GLPipeline* m_Bound = nullptr;
     u64 m_IndexOffset = 0;
+    u32 m_PassHeight = 1;
     u32 m_BackWidth = 1, m_BackHeight = 1;
     bool m_CaptureRequested = false;
     std::vector<u8> m_Capture;

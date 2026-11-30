@@ -185,6 +185,9 @@ public:
     // rt = 0 renders to the window. The viewport covers the whole target.
     virtual void BeginPass(RenderTargetHandle rt, const ClearValues& clear = {}) = 0;
     virtual void EndPass() = 0;
+    // Restricts drawing in the current pass to a rectangle (pixels, origin
+    // top-left; viewport + scissor). Reset by the next BeginPass.
+    virtual void SetViewport(i32 x, i32 y, u32 width, u32 height) = 0;
     virtual void SetPipeline(PipelineHandle p) = 0;
     virtual void SetConstants(u32 slot, const void* data, u32 size) = 0;
     virtual void SetTexture(u32 slot, TextureHandle t, Sampler s) = 0;

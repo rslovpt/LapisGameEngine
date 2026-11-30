@@ -726,6 +726,14 @@ public:
 
     void EndPass() override {}
 
+    void SetViewport(i32 x, i32 y, u32 width, u32 height) override {
+        if (!m_InFrame) return;
+        D3D12_VIEWPORT vp{(float)x, (float)y, (float)width, (float)height, 0.0f, 1.0f};
+        D3D12_RECT sc{(LONG)x, (LONG)y, (LONG)(x + (i32)width), (LONG)(y + (i32)height)};
+        m_List->RSSetViewports(1, &vp);
+        m_List->RSSetScissorRects(1, &sc);
+    }
+
     void SetPipeline(PipelineHandle h) override {
         DXPipeline* p = m_Pipelines.Get(h.ID);
         m_Bound = p;
