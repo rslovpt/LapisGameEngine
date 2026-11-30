@@ -93,22 +93,22 @@ void GraphicsSettings::ApplyPreset(Preset p) {
     // Presets change quality/effects only; display + look (post) are kept.
     switch (p) {
         case Preset::Low:
-            RenderScale = 0.75f; Upscaler = UpscaleSpatial; AntiAliasing = AAFXAA; ShadowQuality = 1; ShadowDistance = 30;
+            RenderScale = 0.75f; Upscaler = UpscaleSpatial; AntiAliasing = AAFXAA; ShadowQuality = 1; ShadowDistance = 40;
             ShadowSoftness = 0; Anisotropy = 1; MaxPointLights = 4; DrawDistance = 300;
             Bloom = false; AmbientOcclusion = false; Reflections = 0.5f; MotionBlur = false;
             break;
         case Preset::Medium:
-            RenderScale = 1.0f; Upscaler = UpscaleSpatial; AntiAliasing = AAMSAA2; ShadowQuality = 2; ShadowDistance = 45;
+            RenderScale = 1.0f; Upscaler = UpscaleSpatial; AntiAliasing = AAMSAA2; ShadowQuality = 2; ShadowDistance = 70;
             ShadowSoftness = 1; Anisotropy = 2; MaxPointLights = 8; DrawDistance = 600;
             Bloom = true; AmbientOcclusion = false; Reflections = 1.0f;
             break;
         case Preset::High:
-            RenderScale = 1.0f; Upscaler = UpscaleSpatial; AntiAliasing = AAMSAA4; ShadowQuality = 3; ShadowDistance = 70;
+            RenderScale = 1.0f; Upscaler = UpscaleSpatial; AntiAliasing = AAMSAA4; ShadowQuality = 3; ShadowDistance = 120;
             ShadowSoftness = 1; Anisotropy = 3; MaxPointLights = 16; DrawDistance = 1000;
             Bloom = true; AmbientOcclusion = true; Reflections = 1.0f;
             break;
         case Preset::Ultra:
-            RenderScale = 1.0f; Upscaler = UpscaleSpatial; AntiAliasing = AAMSAA8; ShadowQuality = 4; ShadowDistance = 110;
+            RenderScale = 1.0f; Upscaler = UpscaleSpatial; AntiAliasing = AAMSAA8; ShadowQuality = 4; ShadowDistance = 200;
             ShadowSoftness = 2; Anisotropy = 4; MaxPointLights = 16; DrawDistance = 2000;
             Bloom = true; AmbientOcclusion = true; Reflections = 1.0f;
             break;
@@ -139,7 +139,7 @@ const std::vector<GraphicsSettings::Field>& GraphicsSettings::Fields() {
          {"Off", "FXAA", "MSAA 2x", "MSAA 4x", "MSAA 8x", "MSAA 4x + FXAA"}, "Smooths jagged edges."},
         {"ShadowQuality", "Shadow quality", "Quality", T::Enum, LAPIS_GFX_FIELD(ShadowQuality), 0, 4, 0,
          {"Off", "Low (1024)", "Medium (2048)", "High (4096)", "Ultra (8192)"}, "Sun shadow map resolution."},
-        {"ShadowDistance", "Shadow distance", "Quality", T::Float, LAPIS_GFX_FIELD(ShadowDistance), 15.0f, 200.0f, 5.0f, {}, "How far from the camera shadows are drawn (m)."},
+        {"ShadowDistance", "Shadow distance", "Quality", T::Float, LAPIS_GFX_FIELD(ShadowDistance), 15.0f, 500.0f, 5.0f, {}, "How far from the camera shadows are drawn (m)."},
         {"ShadowSoftness", "Shadow softness", "Quality", T::Enum, LAPIS_GFX_FIELD(ShadowSoftness), 0, 2, 0, {"Hard", "Soft", "Very soft"}, "Shadow edge filtering."},
         {"Anisotropy", "Texture filtering", "Quality", T::Enum, LAPIS_GFX_FIELD(Anisotropy), 0, 4, 0,
          {"Trilinear", "Anisotropic 2x", "Anisotropic 4x", "Anisotropic 8x", "Anisotropic 16x"}, "Sharper textures at grazing angles."},

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Automated test of the built-in code editor: File > New Script, type into
+# Automated test of the built-in code editor: FILE > New Luau Script, type into
 # it, save (Ctrl+S), then save a syntax error and check it is reported.
 #   Tools/Testing/codeeditortest.sh <build/bin dir> <output dir>
 set -u
@@ -22,10 +22,10 @@ ED=$!
 for i in $(seq 1 60); do grep -q "opened project" "$OUT/editor.log" 2>/dev/null && break; sleep 0.5; done
 sleep 2
 X="python3 $HERE/xinput.py"
-# File > New Script...  (menu rows: New Scene, Open Project, Save Scene, New Script)
-$X move 25 13 , click 1 , sleep 0.6 , move 80 119 , click 1 , sleep 1.5
-# Click into the text, jump to the end of the file, type a line and save.
-$X move 640 300 , click 1 , down Control , tap End , up Control , tap Enter , type print 1234 , sleep 0.3
+# FILE > New Luau Script  (rows: New Project, Open Project, Save, New Scene, sep, New Luau Script)
+$X move 60 15 , click 1 , sleep 0.6 , move 100 165 , click 1 , sleep 1.5
+# Click into the text (the code editor fills the viewport area), jump to the end, type a line and save.
+$X move 590 300 , click 1 , down Control , tap End , up Control , tap Enter , type print 1234 , sleep 0.3
 $X down Control , tap s , up Control , sleep 1
 import -window root "$OUT/1_saved.png" 2>/dev/null
 cp "$SCRIPT" "$OUT/after_first_save.luau" 2>/dev/null

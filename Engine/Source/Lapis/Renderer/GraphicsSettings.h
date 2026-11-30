@@ -52,7 +52,7 @@ struct GraphicsSettings {
     float Sharpness = 0.35f;
     int   AntiAliasing = 3;          // AntiAliasingModes enum
     int   ShadowQuality = 2;         // off, low, medium, high, ultra
-    float ShadowDistance = 45.0f;
+    float ShadowDistance = 70.0f;
     int   ShadowSoftness = 1;        // hard, soft, very soft
     int   Anisotropy = 3;            // off, 2x, 4x, 8x, 16x
     int   MaxPointLights = 16;

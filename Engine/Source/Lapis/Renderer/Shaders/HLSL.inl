@@ -38,17 +38,41 @@ FSOut VSMain(uint id : SV_VertexID) { return Fullscreen(id); }
 // ---------------------------------------------------------------------------
 // Lit
 // ---------------------------------------------------------------------------
+// Sky model shared by Lit and Sky (same as GLSL LAPIS_GLSL_SKY_FN).
+#define LAPIS_HLSL_SKY_FN R"(
+float SunNight(float3 s) { return clamp(s.y * 3.0 + 0.85, 0.06, 1.0); }
+float3 SkyColor(float3 d) {
+    float3 s = normalize(-u_SunDirection.xyz);
+    float h = d.y;
+    float3 sky = h > 0.0 ? lerp(u_SkyHorizon.rgb, u_SkyZenith.rgb, pow(abs(h), 0.3))
+                         : lerp(u_SkyHorizon.rgb, u_SkyGround.rgb, pow(min(-h * 3.0, 1.0), 0.5));
+    float toward = max(dot(d, s), 0.0);
+    float low = saturate(1.0 - s.y * 3.0) * saturate(s.y * 8.0 + 1.0);
+    float band = pow(1.0 - min(abs(h), 1.0), 5.0);
+    float3 warm = float3(1.0, 0.42, 0.16) * dot(u_SkyHorizon.rgb, (float3)0.333) * 1.8;
+    sky = lerp(sky, warm, low * band * (0.25 + 0.75 * toward * toward));
+    sky *= SunNight(s);
+    sky += u_SunColor.rgb * (pow(toward, 6.0) * 0.035 + pow(toward, 48.0) * 0.12) * step(-0.1, h);
+    return sky;
+}
+)"
+
 inline const char* Lit = LAPIS_HLSL_PRELUDE R"(
 struct PointLight { float4 PositionRange; float4 Color; };
 cbuffer CB0 : register(b0) {
     float4x4 u_ViewProjection;
-    float4x4 u_LightSpace;
+    float4x4 u_LightSpace[4];
+    float4 u_CascadeSplits;
+    float4 u_CascadeTexel;
+    float4 u_CascadeBias;
     float4 u_CameraPos;
+    float4 u_CameraForward;
     float4 u_SunDirection;
     float4 u_SunColor;
     float4 u_AmbientSky;
     float4 u_AmbientGround;
     float4 u_FogColorDensity;
+    float4 u_FogParams;
     float4 u_SkyZenith;
     float4 u_SkyHorizon;
     float4 u_SkyGround;
@@ -62,7 +86,7 @@ cbuffer CB1 : register(b1) {
     float4 u_MaterialParams;
 };
 Texture2D t0 : register(t0);   // albedo (sRGB)
-Texture2D t1 : register(t1);   // shadow map (depth)
+Texture2D t1 : register(t1);   // shadow atlas (depth)
 
 struct VSIn {
     float3 Position : ATTRIB0;
@@ -73,14 +97,14 @@ struct VSIn {
     float4 M2       : ATTRIB5;
     float4 M3       : ATTRIB6;
     float4 Tint     : ATTRIB7;
+    float4 Color    : ATTRIB8;   // per vertex
 };
 struct VSOut {
     float4 Pos        : SV_Position;
     float3 WorldPos   : TEXCOORD0;
     float3 Normal     : TEXCOORD1;
     float2 UV         : TEXCOORD2;
-    float4 LightSpace : TEXCOORD3;
-    float4 Tint       : TEXCOORD4;
+    float4 Tint       : TEXCOORD3;
 };
 
 VSOut VSMain(VSIn i) {
@@ -93,49 +117,95 @@ VSOut VSMain(VSIn i) {
     o.Normal = det < 0.0 ? -n : n;
     o.WorldPos = world.xyz;
     o.UV = i.UV * u_MaterialParams.zw;
-    o.LightSpace = mul(u_LightSpace, world);
-    o.Tint = i.Tint;
+    o.Tint = i.Tint * i.Color;
     o.Pos = ClipFix(mul(u_ViewProjection, world));
     return o;
 }
 
 static const float PI = 3.14159265;
+)" LAPIS_HLSL_SKY_FN R"(
 
-float3 SkyColor(float3 d) {
-    float h = d.y;
-    return h > 0.0 ? lerp(u_SkyHorizon.rgb, u_SkyZenith.rgb, pow(h, 0.5))
-                   : lerp(u_SkyHorizon.rgb, u_SkyGround.rgb, pow(min(-h * 4.0, 1.0), 0.6));
-}
-
-float SunShadow(float4 lightSpace, float3 N, float3 L) {
-    if (u_Params.z < 0.5) return 1.0;
-    float3 p = lightSpace.xyz / lightSpace.w * 0.5 + 0.5;
-    if (p.z > 1.0 || p.x < 0.0 || p.x > 1.0 || p.y < 0.0 || p.y > 1.0) return 1.0;
-    float bias = max(0.0025 * (1.0 - dot(N, L)), 0.0005);
+float CascadeShadow(int c, float3 worldPos, float3 N, float NdotL) {
+    float3 offsetPos = worldPos + N * u_CascadeTexel[c] * (1.5 - NdotL * 0.5);
+    float4 ls = mul(u_LightSpace[c], float4(offsetPos, 1.0));
+    float3 p = ls.xyz / ls.w * 0.5 + 0.5;
+    if (p.z > 1.0) return 1.0;
+    float2 cell = float2((float)(c % 2), c < 2 ? 0.5 : 0.0);
+    float texel = u_Params.y;
     int r = (int)(u_Params.w + 0.5);
+    float margin = ((float)r + 1.0) * texel;
+    float2 lo = cell + margin, hi = cell + 0.5 - margin;
+    float2 uv = cell + saturate(p.xy) * 0.5;
+    float depth = p.z - u_CascadeBias[c] * (2.0 - NdotL);
     float lit = 0.0;
     [loop] for (int x = -r; x <= r; ++x)
         [loop] for (int y = -r; y <= r; ++y)
-            lit += t1.SampleCmpLevelZero(sShadow, RTUV(p.xy + float2(x, y) * u_Params.y), p.z - bias);
+            lit += t1.SampleCmpLevelZero(sShadow, RTUV(clamp(uv + float2(x, y) * texel, lo, hi)), depth);
     float n = (float)(2 * r + 1);
     return lit / (n * n);
 }
 
+float SunShadow(float3 worldPos, float3 N, float NdotL) {
+    if (u_Params.z < 0.5) return 1.0;
+    float depth = dot(worldPos - u_CameraPos.xyz, u_CameraForward.xyz);
+    int count = (int)(u_CameraForward.w + 0.5);
+    float maxDist = u_CameraPos.w;
+    if (depth > maxDist) return 1.0;
+    int c = 0;
+    [unroll] for (int i = 0; i < 4; ++i) { if (i < count && depth > u_CascadeSplits[i]) c = i + 1; }
+    if (c >= count) return 1.0;
+    float s = CascadeShadow(c, worldPos, N, NdotL);
+    float end = u_CascadeSplits[c];
+    float start = c > 0 ? u_CascadeSplits[c - 1] : 0.0;
+    float blend = saturate((depth - (end - (end - start) * 0.12)) / max((end - start) * 0.12, 1e-3));
+    if (blend > 0.0 && c + 1 < count) s = lerp(s, CascadeShadow(c + 1, worldPos, N, NdotL), blend);
+    float fade = saturate((maxDist - depth) / (maxDist * 0.1));
+    return lerp(1.0, s, fade);
+}
+
+float D_GGX(float NoH, float a) {
+    float a2 = a * a;
+    float d = (NoH * a2 - NoH) * NoH + 1.0;
+    return a2 / (PI * d * d);
+}
+float V_SmithGGX(float NoV, float NoL, float a) {
+    float v = NoL * (NoV * (1.0 - a) + a);
+    float l = NoV * (NoL * (1.0 - a) + a);
+    return 0.5 / max(v + l, 1e-5);
+}
+float3 F_Schlick(float3 F0, float VoH) { return F0 + (1.0 - F0) * pow(1.0 - VoH, 5.0); }
+
 float3 Shade(float3 N, float3 V, float3 L, float3 radiance, float3 albedo, float roughness, float metallic) {
-    float NdotL = max(dot(N, L), 0.0);
-    if (NdotL <= 0.0) return float3(0.0, 0.0, 0.0);
+    float NoL = max(dot(N, L), 0.0);
+    if (NoL <= 0.0) return (float3)0.0;
     float3 H = normalize(L + V);
+    float NoV = max(dot(N, V), 1e-4);
+    float NoH = max(dot(N, H), 0.0);
     float a = max(roughness * roughness, 0.002);
-    float shininess = clamp(2.0 / (a * a) - 2.0, 1.0, 4096.0);
-    float spec = pow(max(dot(N, H), 0.0), shininess) * (shininess + 8.0) / (8.0 * PI);
     float3 F0 = lerp((float3)0.04, albedo, metallic);
-    float3 F = F0 + (1.0 - F0) * pow(1.0 - max(dot(H, V), 0.0), 5.0);
-    float3 kd = (1.0 - F) * (1.0 - metallic);
-    return (kd * albedo / PI + F * spec) * radiance * NdotL;
+    float3 F = F_Schlick(F0, max(dot(V, H), 0.0));
+    float3 spec = D_GGX(NoH, a) * V_SmithGGX(NoV, NoL, a) * F;
+    float3 diffuse = (1.0 - F) * (1.0 - metallic) * albedo / PI;
+    return (diffuse + spec) * radiance * NoL;
+}
+
+float3 Irradiance(float3 n) {
+    float3 up = lerp(u_SkyHorizon.rgb, u_SkyZenith.rgb, 0.55);
+    float3 down = u_SkyGround.rgb * 0.6 + u_SkyHorizon.rgb * 0.15;
+    float3 irr = lerp(down, up, smoothstep(-1.0, 1.0, n.y)) + u_SkyHorizon.rgb * 0.2 * (1.0 - abs(n.y));
+    return irr * SunNight(normalize(-u_SunDirection.xyz));
+}
+float3 EnvBRDFApprox(float3 F0, float roughness, float NoV) {
+    const float4 c0 = float4(-1.0, -0.0275, -0.572, 0.022);
+    const float4 c1 = float4(1.0, 0.0425, 1.04, -0.04);
+    float4 r = roughness * c0 + c1;
+    float a004 = min(r.x * r.x, exp2(-9.28 * NoV)) * r.x + r.y;
+    float2 AB = float2(-1.04, 1.04) * a004 + r.zw;
+    return F0 * AB.x + AB.y;
 }
 
 float4 PSMain(VSOut i, bool front : SV_IsFrontFace) : SV_Target {
-    float roughness = u_MaterialParams.x;
+    float roughness = clamp(u_MaterialParams.x, 0.045, 1.0);
     float metallic = u_EmissiveMetallic.w;
     float3 emissive = u_EmissiveMetallic.rgb;
     float4 tex = t0.Sample(sAniso, i.UV);
@@ -147,7 +217,9 @@ float4 PSMain(VSOut i, bool front : SV_IsFrontFace) : SV_Target {
     if (!front) N = -N;
     float3 V = normalize(u_CameraPos.xyz - i.WorldPos);
     float3 L = normalize(-u_SunDirection.xyz);
-    float3 color = Shade(N, V, L, u_SunColor.rgb, albedo, roughness, metallic) * SunShadow(i.LightSpace, N, L);
+    float NoL = max(dot(N, L), 0.0);
+    float shadow = NoL > 0.0 ? SunShadow(i.WorldPos, N, NoL) : 0.0;
+    float3 color = Shade(N, V, L, u_SunColor.rgb, albedo, roughness, metallic) * shadow;
 
     int count = (int)(u_LightCount.x + 0.5);
     [loop] for (int k = 0; k < count; ++k) {
@@ -158,20 +230,25 @@ float4 PSMain(VSOut i, bool front : SV_IsFrontFace) : SV_Target {
         color += Shade(N, V, toLight / max(d, 1e-4), u_Lights[k].Color.rgb * atten, albedo, roughness, metallic);
     }
 
-    float3 ambient = lerp(u_AmbientGround.rgb, u_AmbientSky.rgb, N.y * 0.5 + 0.5);
-    color += ambient * albedo * (1.0 - metallic);
-
-    float3 R = reflect(-V, N);
-    float NdotV = max(dot(N, V), 0.0);
+    float NoV = max(dot(N, V), 1e-4);
     float3 F0 = lerp((float3)0.04, albedo, metallic);
-    float3 Fenv = F0 + (max((float3)(1.0 - roughness), F0) - F0) * pow(1.0 - NdotV, 5.0);
-    float3 env = lerp(SkyColor(R), (u_SkyHorizon.rgb + u_SkyZenith.rgb) * 0.5, roughness);
-    color += env * Fenv * u_Params.x;
+    float3 specColor = EnvBRDFApprox(F0, roughness, NoV);
+    color += Irradiance(N) * albedo * (1.0 - metallic) * u_AmbientSky.w;
+    float3 R = reflect(-V, N);
+    float3 env = lerp(SkyColor(R), Irradiance(R), smoothstep(0.0, 0.8, roughness));
+    float occlusion = lerp(0.35, 1.0, shadow) * saturate(1.0 + dot(R, N));
+    color += env * specColor * u_Params.x * lerp(1.0, occlusion, 1.0 - roughness * 0.5);
     color += emissive;
 
-    float dist = length(u_CameraPos.xyz - i.WorldPos);
-    float fog = 1.0 - exp(-pow(dist * u_FogColorDensity.w, 2.0));
-    color = lerp(color, u_FogColorDensity.rgb, saturate(fog));
+    float3 toPixel = i.WorldPos - u_CameraPos.xyz;
+    float dist = length(toPixel);
+    float3 vdir = toPixel / max(dist, 1e-4);
+    float base = 1.0 - exp(-pow(dist * u_FogColorDensity.w, 2.0));
+    float heightAtt = exp(-max(i.WorldPos.y - u_FogParams.y, 0.0) * u_FogParams.x);
+    float fog = saturate(base * lerp(1.0, heightAtt, 0.75));
+    float3 fogColor = SkyColor(normalize(float3(vdir.x, max(vdir.y, 0.0) * 0.25 + 0.02, vdir.z)));
+    fogColor += u_SunColor.rgb * pow(max(dot(vdir, L), 0.0), 8.0) * u_FogParams.z;
+    color = lerp(color, fogColor, fog);
     return float4(color, alpha);
 }
 )";
@@ -214,15 +291,17 @@ cbuffer CB0 : register(b0) {
     float4 u_SkyZenith;
     float4 u_SkyHorizon;
     float4 u_SkyGround;
+    float4 u_SkyParams;
 };
+)" LAPIS_HLSL_SKY_FN R"(
 float4 PSMain(FSOut i) : SV_Target {
     float4 world = mul(u_InverseViewProjection, float4(i.NDC, 1.0, 1.0));
     float3 dir = normalize(world.xyz / world.w - u_CameraPos.xyz);
-    float h = dir.y;
-    float3 sky = h > 0.0 ? lerp(u_SkyHorizon.rgb, u_SkyZenith.rgb, pow(h, 0.5))
-                         : lerp(u_SkyHorizon.rgb, u_SkyGround.rgb, pow(min(-h * 4.0, 1.0), 0.6));
-    float s = max(dot(dir, -normalize(u_SunDirection.xyz)), 0.0);
-    sky += u_SunColor.rgb * (pow(s, 1200.0) * 4.0 + pow(s, 12.0) * 0.06);
+    float3 sky = SkyColor(dir);
+    float c = dot(dir, normalize(-u_SunDirection.xyz));
+    float disk = smoothstep(0.99955, 0.99985, c);
+    float limb = 0.6 + 0.4 * sqrt(saturate((c - 0.99955) / 0.00045));
+    sky += u_SunColor.rgb * disk * limb * u_SkyParams.x * step(-0.02, dir.y);
     return float4(sky, 1.0);
 }
 )";
@@ -238,7 +317,7 @@ float3 ViewPos(float2 uv) {
     float4 p = mul(u_InvProjection, float4(uv * 2.0 - 1.0, d * 2.0 - 1.0, 1.0));
     return p.xyz / p.w;
 }
-float Hash(float2 p) { return frac(sin(dot(p, float2(12.9898, 78.233))) * 43758.5453); }
+float Hash(float2 p) { return frac(52.9829189 * frac(dot(p, float2(0.06711056, 0.00583715)))); }
 float4 PSMain(FSOut i) : SV_Target {
     float2 texel = u_Params.xy;
     float radius = u_Params.z;
@@ -270,7 +349,7 @@ float4 PSMain(FSOut i) : SV_Target {
         if (suv.x < 0.0 || suv.x > 1.0 || suv.y < 0.0 || suv.y > 1.0) continue;
         float sceneZ = ViewPos(suv).z;
         float range = smoothstep(0.0, 1.0, radius / max(abs(P.z - sceneZ), 1e-4));
-        occlusion += (sceneZ >= S.z + 0.02 * radius ? 1.0 : 0.0) * range;
+        occlusion += (sceneZ >= S.z + max(0.02 * radius, 0.004 * abs(P.z)) ? 1.0 : 0.0) * range;
     }
     return float4((float3)(1.0 - occlusion / (float)SAMPLES), 1.0);
 }
@@ -379,7 +458,7 @@ float3 Tonemap(float3 c, int mode) {
     if (mode == 3) return saturate(Uncharted(c * 2.0) / Uncharted((float3)11.2));
     return saturate(c);
 }
-float Hash(float2 p) { return frac(sin(dot(p, float2(12.9898, 78.233))) * 43758.5453); }
+float Hash(float2 p) { return frac(52.9829189 * frac(dot(p, float2(0.06711056, 0.00583715)))); }
 
 float4 PSMain(FSOut i) : SV_Target {
     float exposure = u_A.x, contrast = u_A.z, saturation = u_A.w;

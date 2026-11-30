@@ -36,10 +36,10 @@ struct PointLight {
 };
 
 struct Environment {
-    Vec3  SkyZenith{0.16f, 0.32f, 0.75f};   // linear HDR colors
-    Vec3  SkyHorizon{0.70f, 0.80f, 0.95f};
-    Vec3  SkyGround{0.25f, 0.24f, 0.22f};
-    float AmbientIntensity = 0.45f;
+    Vec3  SkyZenith{0.045f, 0.14f, 0.48f};   // linear HDR colors
+    Vec3  SkyHorizon{0.52f, 0.64f, 0.82f};
+    Vec3  SkyGround{0.20f, 0.19f, 0.17f};
+    float AmbientIntensity = 0.5f;
     float ReflectionIntensity = 1.0f;
     float FogDensity = 0.006f;
     float Exposure = 1.0f;
@@ -121,8 +121,14 @@ private:
     void CreateTarget(Target& t, u32 w, u32 h, RHI::Format color, RHI::Format depth, u32 samples, const char* name);
     void DestroyTarget(Target& t);
 
-    void ShadowPass(Mat4& lightSpace);
-    void MainPass(const Mat4& lightSpace, bool shadows);
+    struct ShadowCascades {
+        Mat4  LightSpace[4] = {Mat4::Identity(), Mat4::Identity(), Mat4::Identity(), Mat4::Identity()};
+        float Splits[4] = {}, Texel[4] = {}, Bias[4] = {};
+        int   Count = 0;
+    };
+    void ShadowPass(ShadowCascades& out);
+    void MainPass(const ShadowCascades& shadow, bool shadows);
+    Vec3 SunTint() const;
     void SkyPass();
     void LinePass();
     void PostPass();

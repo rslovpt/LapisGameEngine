@@ -13,6 +13,7 @@ struct Vertex {
     Vec3 Position;
     Vec3 Normal;
     Vec2 UV;
+    Vec4 Color{1.0f};   // vertex color (sRGB, multiplies the material; imported models bake material colors here)
 };
 
 // CPU-side mesh data. Kept separate from Mesh so loaders and generators can

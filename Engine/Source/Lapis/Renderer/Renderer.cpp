@@ -19,6 +19,7 @@ std::vector<RHI::VertexAttribute> MeshLayout(bool instanced, bool full) {
     if (full) {
         a.push_back({1, 0, AttribFormat::Float3, 12});
         a.push_back({2, 0, AttribFormat::Float2, 24});
+        a.push_back({8, 0, AttribFormat::Float4, 32});   // vertex color
     }
     if (instanced) {
         for (u8 i = 0; i < 4; ++i) a.push_back({u8(3 + i), 1, AttribFormat::Float4, u32(i * 16)});   // model columns
@@ -290,10 +291,10 @@ void Renderer::EndFrame() {
     m_Env.FogDensity *= m_Settings.Fog ? m_Settings.FogAmount : 0.0f;
     m_Env.ReflectionIntensity *= m_Settings.Reflections;
 
-    Mat4 lightSpace(1.0f);
-    const bool shadows = m_Sun.CastShadows && m_ShadowSettings.Enabled;
-    if (shadows) ShadowPass(lightSpace);
-    MainPass(lightSpace, shadows);
+    ShadowCascades cascades;
+    const bool shadows = m_Sun.CastShadows && m_ShadowSettings.Enabled && m_ShadowMapSize > 0;
+    if (shadows) ShadowPass(cascades);
+    MainPass(cascades, shadows);
     PostPass();
     m_Stats.PointLights = (u32)m_PointLights.size();
     m_Stats.DrawCalls = m_Device->FrameDrawCalls - drawsBefore;
@@ -313,66 +314,127 @@ RHI::BufferView Renderer::BuildBatches(const std::vector<const DrawItem*>& items
     return m_Device->Transient(m_InstanceData.data(), m_InstanceData.size() * sizeof(InstanceData), sizeof(InstanceData));
 }
 
-void Renderer::ShadowPass(Mat4& lightSpace) {
-    const float dist = m_ShadowSettings.Distance;
-    const float radius = dist * 0.6f;
-    const Vec3 center = m_Camera.Position + m_Camera.Forward() * (dist * 0.5f);
+// Cascaded shadow maps: the view range [0, ShadowDistance] is split into
+// (up to) 4 slices, each rendered into one quarter of the shadow atlas with
+// its own light projection (bounding sphere fit + texel snapping = stable).
+void Renderer::ShadowPass(ShadowCascades& out) {
+    const float maxDist = std::max(m_ShadowSettings.Distance, 1.0f);
+    const int count = m_ShadowMapSize >= 2048 ? 4 : 2;
+    const u32 res = std::max(m_ShadowMapSize / 2, 1u);
+    out.Count = count;
+
+    // Practical split scheme (log/uniform blend).
+    const float nearZ = 0.1f, lambda = 0.8f;
+    float splits[ShaderTypes::MaxCascades] = {};
+    for (int i = 0; i < count; ++i) {
+        const float t = (float)(i + 1) / (float)count;
+        const float logS = nearZ * std::pow(maxDist / nearZ, t);
+        const float uniS = nearZ + (maxDist - nearZ) * t;
+        splits[i] = lambda * logS + (1.0f - lambda) * uniS;
+    }
+    splits[count - 1] = maxDist;
+
+    // Camera frustum shape from the projection matrix.
+    const Mat4& P = m_Camera.Projection;
+    const bool ortho = std::fabs(P(3, 3) - 1.0f) < 1e-4f;
+    const float tx = 1.0f / std::max(std::fabs(P(0, 0)), 1e-6f), ty = 1.0f / std::max(std::fabs(P(1, 1)), 1e-6f);
+    const float k2 = tx * tx + ty * ty;
+    const Vec3 forward = m_Camera.Forward();
     const Vec3 dir = Normalize(m_Sun.Direction);
     const Vec3 up = std::fabs(dir.y) > 0.99f ? Vec3(0, 0, 1) : Vec3::Up();
-
-    const Mat4 view = LookAt(center - dir * radius * 2.0f, center, up);
-    Mat4 proj = Orthographic(-radius, radius, -radius, radius, 0.1f, radius * 4.0f);
-
-    // Snap to shadow-map texels so shadows don't shimmer as the camera moves.
-    const float half = (float)m_ShadowMapSize * 0.5f;
-    const Vec3 origin = (proj * view).TransformPoint(Vec3(0.0f)) * half;
-    proj(0, 3) += (std::round(origin.x) - origin.x) / half;
-    proj(1, 3) += (std::round(origin.y) - origin.y) / half;
-    lightSpace = proj * view;
-
-    const Frustum lightFrustum(lightSpace);
-    std::vector<const DrawItem*> casters;
-    casters.reserve(m_DrawList.size());
-    for (const DrawItem& item : m_DrawList) {
-        if (item.MaterialPtr && (!item.MaterialPtr->CastShadows || item.MaterialPtr->Unlit)) continue;
-        if (!lightFrustum.Intersects(item.WorldBounds)) continue;
-        casters.push_back(&item);
-    }
-    std::vector<Batch> batches;
-    const RHI::BufferView instances = BuildBatches(casters, batches);
 
     RHI::ClearValues clear;
     clear.Depth = true;
     m_Device->BeginPass(m_ShadowMap.RT, clear);
     m_Device->SetPipeline(m_P.Shadow);
-    ShaderTypes::MatrixOnly cb{lightSpace};
-    m_Device->SetConstants(0, &cb, sizeof(cb));
-    for (const Batch& b : batches) {
-        b.MeshPtr->Bind(*m_Device);
-        m_Device->SetVertexBuffer(1, {instances.Buffer, instances.Offset + b.First * sizeof(InstanceData), sizeof(InstanceData)});
-        m_Device->DrawIndexed(b.MeshPtr->GetIndexCount(), b.Count);
+    float prev = 0.0f;
+    for (int c = 0; c < count; ++c) {
+        const float n = prev, f = splits[c];
+        prev = f;
+        // Bounding sphere of the slice (center on the view axis).
+        float centerZ, radius;
+        if (ortho) {
+            centerZ = (n + f) * 0.5f;
+            radius = std::sqrt((f - n) * (f - n) * 0.25f + k2);
+        } else {
+            centerZ = std::min(f, (n + f) * 0.5f * (1.0f + k2));
+            radius = std::sqrt((f - centerZ) * (f - centerZ) + f * f * k2);
+        }
+        radius = std::ceil(radius * 16.0f) / 16.0f;   // quantized: stable texel size
+        const Vec3 center = m_Camera.Position + forward * centerZ;
+        const float back = radius + 150.0f;            // casters behind the slice (tall objects, terrain)
+        const Mat4 view = LookAt(center - dir * back, center, up);
+        Mat4 proj = Orthographic(-radius, radius, -radius, radius, 0.1f, back + radius);
+        const float half = (float)res * 0.5f;
+        const Vec3 origin = (proj * view).TransformPoint(Vec3(0.0f)) * half;
+        proj(0, 3) += (std::round(origin.x) - origin.x) / half;
+        proj(1, 3) += (std::round(origin.y) - origin.y) / half;
+        const Mat4 lightSpace = proj * view;
+        const float texelWorld = 2.0f * radius / (float)res;
+        out.LightSpace[c] = lightSpace;
+        out.Splits[c] = f;
+        out.Texel[c] = texelWorld;
+        out.Bias[c] = 0.75f * texelWorld / (back + radius);   // in 0..1 depth units
+
+        const Frustum lightFrustum(lightSpace);
+        std::vector<const DrawItem*> casters;
+        casters.reserve(m_DrawList.size() / (size_t)count + 16);
+        for (const DrawItem& item : m_DrawList) {
+            if (item.MaterialPtr && (!item.MaterialPtr->CastShadows || item.MaterialPtr->Unlit)) continue;
+            if (!lightFrustum.Intersects(item.WorldBounds)) continue;
+            // Tiny objects don't need far cascades.
+            if (c >= 2 && Length(item.WorldBounds.Size()) < texelWorld * 2.0f) continue;
+            casters.push_back(&item);
+        }
+        if (casters.empty()) continue;
+        std::vector<Batch> batches;
+        const RHI::BufferView instances = BuildBatches(casters, batches);
+        m_Device->SetViewport((i32)((c % 2) * res), (i32)((c < 2 ? 0 : 1) * res), res, res);
+        ShaderTypes::MatrixOnly cb{lightSpace};
+        m_Device->SetConstants(0, &cb, sizeof(cb));
+        for (const Batch& b : batches) {
+            b.MeshPtr->Bind(*m_Device);
+            m_Device->SetVertexBuffer(1, {instances.Buffer, instances.Offset + b.First * sizeof(InstanceData), sizeof(InstanceData)});
+            m_Device->DrawIndexed(b.MeshPtr->GetIndexCount(), b.Count);
+        }
     }
     m_Device->EndPass();
 }
 
-void Renderer::MainPass(const Mat4& lightSpace, bool shadows) {
+// Sunlight passes through more atmosphere when the sun is low: warmer, dimmer.
+Vec3 Renderer::SunTint() const {
+    const float h = Normalize(-m_Sun.Direction).y;
+    const float t = Clamp(h * 2.5f, 0.0f, 1.0f);
+    const Vec3 warm(1.0f, 0.55f, 0.3f);
+    const float fade = Clamp(h * 6.0f + 0.35f, 0.0f, 1.0f);   // below the horizon: fades out
+    return Lerp(warm, Vec3(1.0f), t) * fade;
+}
+
+void Renderer::MainPass(const ShadowCascades& shadow, bool shadows) {
     const Mat4 viewProj = m_Camera.ViewProjection();
     const Frustum frustum(viewProj);
 
     // Pass constants.
     ShaderTypes::LitPass pass{};
     pass.ViewProjection = viewProj;
-    pass.LightSpace = lightSpace;
-    pass.CameraPos = Vec4(m_Camera.Position, 1.0f);
+    for (int c = 0; c < ShaderTypes::MaxCascades; ++c) {
+        pass.LightSpace[c] = shadow.LightSpace[c];
+        pass.CascadeSplits[c] = shadow.Splits[c];
+        pass.CascadeTexel[c] = shadow.Texel[c];
+        pass.CascadeBias[c] = shadow.Bias[c];
+    }
+    pass.CameraPos = Vec4(m_Camera.Position, m_ShadowSettings.Distance);
+    pass.CameraForward = Vec4(m_Camera.Forward(), (float)shadow.Count);
     pass.SunDirection = Vec4(Normalize(m_Sun.Direction), 0.0f);
-    pass.SunColor = Vec4(m_Sun.Color * m_Sun.Intensity, 0.0f);
-    pass.AmbientSky = Vec4(m_Env.SkyZenith * m_Env.AmbientIntensity * 1.2f, 0.0f);
-    pass.AmbientGround = Vec4(m_Env.SkyGround * m_Env.AmbientIntensity, 0.0f);
+    pass.SunColor = Vec4(m_Sun.Color * m_Sun.Intensity * SunTint(), 0.0f);
+    pass.AmbientSky = Vec4(0.0f, 0.0f, 0.0f, m_Env.AmbientIntensity);
+    pass.AmbientGround = Vec4(0.0f);
     pass.FogColorDensity = Vec4(m_Env.SkyHorizon, m_Env.FogDensity);
+    pass.FogParams = Vec4(0.035f, 0.0f, 0.25f, 0.0f);
     pass.SkyZenith = Vec4(m_Env.SkyZenith, 0.0f);
     pass.SkyHorizon = Vec4(m_Env.SkyHorizon, 0.0f);
     pass.SkyGround = Vec4(m_Env.SkyGround, 0.0f);
-    pass.Params = Vec4(m_Env.ReflectionIntensity, 1.0f / (float)m_ShadowMapSize, shadows ? 1.0f : 0.0f,
+    pass.Params = Vec4(m_Env.ReflectionIntensity, 1.0f / (float)std::max(m_ShadowMapSize, 1u), shadows ? 1.0f : 0.0f,
                        (float)Clamp(m_Settings.ShadowSoftness, 0, 2));
     pass.LightCount = Vec4((float)m_PointLights.size(), 0, 0, 0);
     for (size_t i = 0; i < m_PointLights.size(); ++i) {
@@ -443,10 +505,11 @@ void Renderer::SkyPass() {
     cb.InvViewProjection = Inverse(m_Camera.ViewProjection());
     cb.CameraPos = Vec4(m_Camera.Position, 1.0f);
     cb.SunDirection = Vec4(Normalize(m_Sun.Direction), 0.0f);
-    cb.SunColor = Vec4(m_Sun.Color * m_Sun.Intensity, 0.0f);
+    cb.SunColor = Vec4(m_Sun.Color * m_Sun.Intensity * SunTint(), 0.0f);
     cb.Zenith = Vec4(m_Env.SkyZenith, 0.0f);
     cb.Horizon = Vec4(m_Env.SkyHorizon, 0.0f);
     cb.Ground = Vec4(m_Env.SkyGround, 0.0f);
+    cb.Params = Vec4(12.0f, 0.0f, 0.0f, 0.0f);
     m_Device->SetPipeline(m_P.Sky);
     m_Device->SetConstants(0, &cb, sizeof(cb));
     m_Device->Draw(3);

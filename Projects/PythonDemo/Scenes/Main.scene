@@ -1,6 +1,6 @@
 # Lapis Scene v1 - Python scripting example
 Scene name="PythonDemo"
-Environment zenith=0.18,0.34,0.78 horizon=0.75,0.82,0.95 ground=0.25,0.24,0.22 ambient=0.5 reflection=1 fog=0.004 exposure=1
+Environment zenith=0.045,0.14,0.48 horizon=0.52,0.64,0.82 ground=0.2,0.19,0.17 ambient=0.5 reflection=1 fog=0.004 exposure=1
 
 Entity id=1 name="Camera"
   Transform position=0,6,13 rotation=-22,0,0

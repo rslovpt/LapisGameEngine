@@ -15,19 +15,26 @@ struct PointLightData {
     Vec4 Color;           // rgb = color * intensity
 };
 
+constexpr int MaxCascades = 4;
+
 struct LitPass {                 // CB0 of "Lit"
     Mat4 ViewProjection;
-    Mat4 LightSpace;
-    Vec4 CameraPos;              // xyz
+    Mat4 LightSpace[MaxCascades];  // sun shadow cascades (2x2 atlas)
+    Vec4 CascadeSplits;          // view depth where each cascade ends
+    Vec4 CascadeTexel;           // world size of one shadow texel per cascade (normal offset)
+    Vec4 CascadeBias;            // depth bias per cascade
+    Vec4 CameraPos;              // xyz, w shadow distance
+    Vec4 CameraForward;          // xyz, w cascade count
     Vec4 SunDirection;           // xyz, direction the light travels
-    Vec4 SunColor;               // rgb
-    Vec4 AmbientSky;
-    Vec4 AmbientGround;
-    Vec4 FogColorDensity;        // rgb color, w density
+    Vec4 SunColor;               // rgb (color * intensity, tinted by the atmosphere)
+    Vec4 AmbientSky;             // w = sky light intensity
+    Vec4 AmbientGround;          // unused (kept for layout clarity)
+    Vec4 FogColorDensity;        // rgb unused (fog takes the sky color), w density
+    Vec4 FogParams;              // x height falloff, y fog base height, z sun inscattering
     Vec4 SkyZenith;
     Vec4 SkyHorizon;
     Vec4 SkyGround;
-    Vec4 Params;                 // x env intensity, y shadow texel, z shadows enabled, w PCF radius
+    Vec4 Params;                 // x env intensity, y shadow atlas texel, z shadows enabled, w PCF radius
     Vec4 LightCount;             // x number of point lights
     PointLightData Lights[MaxPointLights];
 };
@@ -50,6 +57,7 @@ struct Sky {                     // CB0 of "Sky"
     Vec4 Zenith;
     Vec4 Horizon;
     Vec4 Ground;
+    Vec4 Params;                 // x sun disk brightness
 };
 
 struct SSAO {                    // CB0 of "SSAO"

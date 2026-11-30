@@ -26,17 +26,22 @@ void main() {
 struct PointLight { vec4 PositionRange; vec4 Color; };
 layout(std140) uniform CB0 {
     mat4 u_ViewProjection;
-    mat4 u_LightSpace;
-    vec4 u_CameraPos;
+    mat4 u_LightSpace[4];
+    vec4 u_CascadeSplits;
+    vec4 u_CascadeTexel;
+    vec4 u_CascadeBias;
+    vec4 u_CameraPos;       // w = shadow distance
+    vec4 u_CameraForward;   // w = cascade count
     vec4 u_SunDirection;
     vec4 u_SunColor;
-    vec4 u_AmbientSky;
+    vec4 u_AmbientSky;      // w = sky light intensity
     vec4 u_AmbientGround;
     vec4 u_FogColorDensity;
+    vec4 u_FogParams;       // height falloff, base height, sun inscattering
     vec4 u_SkyZenith;
     vec4 u_SkyHorizon;
     vec4 u_SkyGround;
-    vec4 u_Params;        // env intensity, shadow texel, shadows enabled, PCF radius
+    vec4 u_Params;          // env intensity, shadow atlas texel, shadows enabled, PCF radius
     vec4 u_LightCount;
     PointLight u_Lights[16];
 };
@@ -47,74 +52,143 @@ layout(std140) uniform CB1 {
 };
 )"
 
+// Sky model shared by the Lit and Sky shaders: the user's gradient, a warm
+// sunrise/sunset band, night darkening and a Mie glow around the sun.
+#define LAPIS_GLSL_SKY_FN R"(
+float SunNight(vec3 s) { return clamp(s.y * 3.0 + 0.85, 0.06, 1.0); }
+vec3 SkyColor(vec3 d) {
+    vec3 s = normalize(-u_SunDirection.xyz);
+    float h = d.y;
+    vec3 sky = h > 0.0 ? mix(u_SkyHorizon.rgb, u_SkyZenith.rgb, pow(h, 0.3))
+                       : mix(u_SkyHorizon.rgb, u_SkyGround.rgb, pow(min(-h * 3.0, 1.0), 0.5));
+    float toward = max(dot(d, s), 0.0);
+    float low = clamp(1.0 - s.y * 3.0, 0.0, 1.0) * clamp(s.y * 8.0 + 1.0, 0.0, 1.0);
+    float band = pow(1.0 - min(abs(h), 1.0), 5.0);
+    vec3 warm = vec3(1.0, 0.42, 0.16) * dot(u_SkyHorizon.rgb, vec3(0.333)) * 1.8;
+    sky = mix(sky, warm, low * band * (0.25 + 0.75 * toward * toward));
+    sky *= SunNight(s);
+    sky += u_SunColor.rgb * (pow(toward, 6.0) * 0.035 + pow(toward, 48.0) * 0.12) * step(-0.1, h);
+    return sky;
+}
+)"
+
 inline const char* LitVS = "#version 330 core\n" LAPIS_GLSL_LIT_CB0 R"(
 layout(location = 0) in vec3 a_Position;
 layout(location = 1) in vec3 a_Normal;
 layout(location = 2) in vec2 a_UV;
 layout(location = 3) in mat4 a_Model;   // per instance (locations 3-6)
 layout(location = 7) in vec4 a_Tint;    // per instance
+layout(location = 8) in vec4 a_Color;   // per vertex
 out vec3 v_WorldPos;
 out vec3 v_Normal;
 out vec2 v_UV;
-out vec4 v_LightSpacePos;
 out vec4 v_Tint;
 void main() {
-    v_Tint = a_Tint;
+    v_Tint = a_Tint * a_Color;
     vec4 world = a_Model * vec4(a_Position, 1.0);
     v_WorldPos = world.xyz;
     v_Normal = transpose(inverse(mat3(a_Model))) * a_Normal;
     v_UV = a_UV * u_MaterialParams.zw;
-    v_LightSpacePos = u_LightSpace * world;
     gl_Position = u_ViewProjection * world;
 }
 )";
 
-inline const char* LitFS = "#version 330 core\n" LAPIS_GLSL_LIT_CB0 R"(
+inline const char* LitFS = "#version 330 core\n" LAPIS_GLSL_LIT_CB0 LAPIS_GLSL_SKY_FN R"(
 const float PI = 3.14159265;
 in vec3 v_WorldPos;
 in vec3 v_Normal;
 in vec2 v_UV;
-in vec4 v_LightSpacePos;
 in vec4 v_Tint;
 uniform sampler2D t0;          // albedo (sRGB texture)
-uniform sampler2DShadow t1;    // sun shadow map
+uniform sampler2DShadow t1;    // sun shadow atlas (2x2 cascades)
 out vec4 o_Color;
 
-vec3 SkyColor(vec3 d) {
-    float h = d.y;
-    return h > 0.0 ? mix(u_SkyHorizon.rgb, u_SkyZenith.rgb, pow(h, 0.5))
-                   : mix(u_SkyHorizon.rgb, u_SkyGround.rgb, pow(min(-h * 4.0, 1.0), 0.6));
-}
-
-float SunShadow(vec3 N, vec3 L) {
-    if (u_Params.z < 0.5) return 1.0;
-    vec3 p = v_LightSpacePos.xyz / v_LightSpacePos.w * 0.5 + 0.5;
-    if (p.z > 1.0 || p.x < 0.0 || p.x > 1.0 || p.y < 0.0 || p.y > 1.0) return 1.0;
-    float bias = max(0.0025 * (1.0 - dot(N, L)), 0.0005);
+// ---- shadows: cascaded shadow maps with normal offset + PCF ----
+float CascadeShadow(int c, vec3 N, float NdotL) {
+    vec3 offsetPos = v_WorldPos + N * u_CascadeTexel[c] * (1.5 - NdotL * 0.5);
+    vec4 ls = u_LightSpace[c] * vec4(offsetPos, 1.0);
+    vec3 p = ls.xyz / ls.w * 0.5 + 0.5;
+    if (p.z > 1.0) return 1.0;
+    vec2 cell = vec2(float(c % 2), c < 2 ? 0.5 : 0.0);
+    float texel = u_Params.y;
     int r = int(u_Params.w + 0.5);
+    float margin = (float(r) + 1.0) * texel;
+    vec2 lo = cell + margin, hi = cell + 0.5 - margin;
+    vec2 uv = cell + clamp(p.xy, 0.0, 1.0) * 0.5;
+    float depth = p.z - u_CascadeBias[c] * (2.0 - NdotL);
     float lit = 0.0;
     for (int x = -r; x <= r; ++x)
         for (int y = -r; y <= r; ++y)
-            lit += texture(t1, vec3(p.xy + vec2(x, y) * u_Params.y, p.z - bias));
+            lit += texture(t1, vec3(clamp(uv + vec2(x, y) * texel, lo, hi), depth));
     float n = float(2 * r + 1);
     return lit / (n * n);
 }
 
+float SunShadow(vec3 N, float NdotL) {
+    if (u_Params.z < 0.5) return 1.0;
+    float depth = dot(v_WorldPos - u_CameraPos.xyz, u_CameraForward.xyz);
+    int count = int(u_CameraForward.w + 0.5);
+    float maxDist = u_CameraPos.w;
+    if (depth > maxDist) return 1.0;
+    int c = 0;
+    for (int i = 0; i < 4; ++i) { if (i < count && depth > u_CascadeSplits[i]) c = i + 1; }
+    if (c >= count) return 1.0;
+    float s = CascadeShadow(c, N, NdotL);
+    // Blend into the next cascade near the end of this one (no visible seams).
+    float end = u_CascadeSplits[c];
+    float start = c > 0 ? u_CascadeSplits[c - 1] : 0.0;
+    float blend = clamp((depth - (end - (end - start) * 0.12)) / max((end - start) * 0.12, 1e-3), 0.0, 1.0);
+    if (blend > 0.0 && c + 1 < count) s = mix(s, CascadeShadow(c + 1, N, NdotL), blend);
+    // Fade out at the shadow distance.
+    float fade = clamp((maxDist - depth) / (maxDist * 0.1), 0.0, 1.0);
+    return mix(1.0, s, fade);
+}
+
+// ---- physically based shading (GGX / Smith / Schlick) ----
+float D_GGX(float NoH, float a) {
+    float a2 = a * a;
+    float d = (NoH * a2 - NoH) * NoH + 1.0;
+    return a2 / (PI * d * d);
+}
+float V_SmithGGX(float NoV, float NoL, float a) {
+    float v = NoL * (NoV * (1.0 - a) + a);
+    float l = NoV * (NoL * (1.0 - a) + a);
+    return 0.5 / max(v + l, 1e-5);
+}
+vec3 F_Schlick(vec3 F0, float VoH) { return F0 + (1.0 - F0) * pow(1.0 - VoH, 5.0); }
+
 vec3 Shade(vec3 N, vec3 V, vec3 L, vec3 radiance, vec3 albedo, float roughness, float metallic) {
-    float NdotL = max(dot(N, L), 0.0);
-    if (NdotL <= 0.0) return vec3(0.0);
+    float NoL = max(dot(N, L), 0.0);
+    if (NoL <= 0.0) return vec3(0.0);
     vec3  H = normalize(L + V);
+    float NoV = max(dot(N, V), 1e-4);
+    float NoH = max(dot(N, H), 0.0);
     float a = max(roughness * roughness, 0.002);
-    float shininess = clamp(2.0 / (a * a) - 2.0, 1.0, 4096.0);
-    float spec = pow(max(dot(N, H), 0.0), shininess) * (shininess + 8.0) / (8.0 * PI);
     vec3  F0 = mix(vec3(0.04), albedo, metallic);
-    vec3  F  = F0 + (1.0 - F0) * pow(1.0 - max(dot(H, V), 0.0), 5.0);
-    vec3  kd = (1.0 - F) * (1.0 - metallic);
-    return (kd * albedo / PI + F * spec) * radiance * NdotL;
+    vec3  F = F_Schlick(F0, max(dot(V, H), 0.0));
+    vec3  spec = D_GGX(NoH, a) * V_SmithGGX(NoV, NoL, a) * F;
+    vec3  diffuse = (1.0 - F) * (1.0 - metallic) * albedo / PI;
+    return (diffuse + spec) * radiance * NoL;
+}
+
+// Sky light: irradiance from the sky gradient + a cheap environment BRDF.
+vec3 Irradiance(vec3 n) {
+    vec3 up = mix(u_SkyHorizon.rgb, u_SkyZenith.rgb, 0.55);
+    vec3 down = u_SkyGround.rgb * 0.6 + u_SkyHorizon.rgb * 0.15;
+    vec3 irr = mix(down, up, smoothstep(-1.0, 1.0, n.y)) + u_SkyHorizon.rgb * 0.2 * (1.0 - abs(n.y));
+    return irr * SunNight(normalize(-u_SunDirection.xyz));
+}
+vec3 EnvBRDFApprox(vec3 F0, float roughness, float NoV) {
+    const vec4 c0 = vec4(-1.0, -0.0275, -0.572, 0.022);
+    const vec4 c1 = vec4(1.0, 0.0425, 1.04, -0.04);
+    vec4 r = roughness * c0 + c1;
+    float a004 = min(r.x * r.x, exp2(-9.28 * NoV)) * r.x + r.y;
+    vec2 AB = vec2(-1.04, 1.04) * a004 + r.zw;
+    return F0 * AB.x + AB.y;
 }
 
 void main() {
-    float roughness = u_MaterialParams.x;
+    float roughness = clamp(u_MaterialParams.x, 0.045, 1.0);
     float metallic = u_EmissiveMetallic.w;
     vec3 emissive = u_EmissiveMetallic.rgb;
     vec4 tex = texture(t0, v_UV);
@@ -126,7 +200,9 @@ void main() {
     if (!gl_FrontFacing) N = -N;
     vec3 V = normalize(u_CameraPos.xyz - v_WorldPos);
     vec3 L = normalize(-u_SunDirection.xyz);
-    vec3 color = Shade(N, V, L, u_SunColor.rgb, albedo, roughness, metallic) * SunShadow(N, L);
+    float NoL = max(dot(N, L), 0.0);
+    float shadow = NoL > 0.0 ? SunShadow(N, NoL) : 0.0;
+    vec3 color = Shade(N, V, L, u_SunColor.rgb, albedo, roughness, metallic) * shadow;
 
     int count = int(u_LightCount.x + 0.5);
     for (int i = 0; i < count; ++i) {
@@ -137,20 +213,27 @@ void main() {
         color += Shade(N, V, toLight / max(d, 1e-4), u_Lights[i].Color.rgb * atten, albedo, roughness, metallic);
     }
 
-    vec3 ambient = mix(u_AmbientGround.rgb, u_AmbientSky.rgb, N.y * 0.5 + 0.5);
-    color += ambient * albedo * (1.0 - metallic);
-
-    vec3  R = reflect(-V, N);
-    float NdotV = max(dot(N, V), 0.0);
-    vec3  F0 = mix(vec3(0.04), albedo, metallic);
-    vec3  Fenv = F0 + (max(vec3(1.0 - roughness), F0) - F0) * pow(1.0 - NdotV, 5.0);
-    vec3  env = mix(SkyColor(R), (u_SkyHorizon.rgb + u_SkyZenith.rgb) * 0.5, roughness);
-    color += env * Fenv * u_Params.x;
+    // Sky light (diffuse + specular reflections of the sky).
+    float NoV = max(dot(N, V), 1e-4);
+    vec3 F0 = mix(vec3(0.04), albedo, metallic);
+    vec3 specColor = EnvBRDFApprox(F0, roughness, NoV);
+    color += Irradiance(N) * albedo * (1.0 - metallic) * u_AmbientSky.w;
+    vec3 R = reflect(-V, N);
+    vec3 env = mix(SkyColor(R), Irradiance(R), smoothstep(0.0, 0.8, roughness));
+    float occlusion = mix(0.35, 1.0, shadow) * clamp(1.0 + dot(R, N), 0.0, 1.0);
+    color += env * specColor * u_Params.x * mix(1.0, occlusion, 1.0 - roughness * 0.5);
     color += emissive;
 
-    float dist = length(u_CameraPos.xyz - v_WorldPos);
-    float fog = 1.0 - exp(-pow(dist * u_FogColorDensity.w, 2.0));
-    color = mix(color, u_FogColorDensity.rgb, clamp(fog, 0.0, 1.0));
+    // Height fog that takes the sky's color (sunsets tint it), plus sun inscattering.
+    vec3 toPixel = v_WorldPos - u_CameraPos.xyz;
+    float dist = length(toPixel);
+    vec3 vdir = toPixel / max(dist, 1e-4);
+    float base = 1.0 - exp(-pow(dist * u_FogColorDensity.w, 2.0));
+    float heightAtt = exp(-max(v_WorldPos.y - u_FogParams.y, 0.0) * u_FogParams.x);
+    float fog = clamp(base * mix(1.0, heightAtt, 0.75), 0.0, 1.0);
+    vec3 fogColor = SkyColor(normalize(vec3(vdir.x, max(vdir.y, 0.0) * 0.25 + 0.02, vdir.z)));
+    fogColor += u_SunColor.rgb * pow(max(dot(vdir, L), 0.0), 8.0) * u_FogParams.z;
+    color = mix(color, fogColor, fog);
     o_Color = vec4(color, alpha);
 }
 )";
@@ -189,8 +272,7 @@ void main() { o_Color = vec4(pow(v_Color.rgb, vec3(2.2)) * 2.0, v_Color.a); }
 // ---------------------------------------------------------------------------
 // Sky
 // ---------------------------------------------------------------------------
-inline const char* SkyFS = R"(
-#version 330 core
+inline const char* SkyFS = "#version 330 core\n" R"(
 layout(std140) uniform CB0 {
     mat4 u_InverseViewProjection;
     vec4 u_CameraPos;
@@ -199,17 +281,20 @@ layout(std140) uniform CB0 {
     vec4 u_SkyZenith;
     vec4 u_SkyHorizon;
     vec4 u_SkyGround;
+    vec4 u_SkyParams;   // x sun disk brightness
 };
+)" LAPIS_GLSL_SKY_FN R"(
 in vec2 v_NDC;
 out vec4 o_Color;
 void main() {
     vec4 world = u_InverseViewProjection * vec4(v_NDC, 1.0, 1.0);
     vec3 dir = normalize(world.xyz / world.w - u_CameraPos.xyz);
-    float h = dir.y;
-    vec3 sky = h > 0.0 ? mix(u_SkyHorizon.rgb, u_SkyZenith.rgb, pow(h, 0.5))
-                       : mix(u_SkyHorizon.rgb, u_SkyGround.rgb, pow(min(-h * 4.0, 1.0), 0.6));
-    float s = max(dot(dir, -normalize(u_SunDirection.xyz)), 0.0);
-    sky += u_SunColor.rgb * (pow(s, 1200.0) * 4.0 + pow(s, 12.0) * 0.06);
+    vec3 sky = SkyColor(dir);
+    // Sun disk with limb darkening (HDR: bloom turns it into a glare).
+    float c = dot(dir, normalize(-u_SunDirection.xyz));
+    float disk = smoothstep(0.99955, 0.99985, c);
+    float limb = 0.6 + 0.4 * sqrt(clamp((c - 0.99955) / 0.00045, 0.0, 1.0));
+    sky += u_SunColor.rgb * disk * limb * u_SkyParams.x * step(-0.02, dir.y);
     o_Color = vec4(sky, 1.0);
 }
 )";
@@ -228,7 +313,8 @@ vec3 ViewPos(vec2 uv) {
     vec4 p = u_InvProjection * vec4(uv * 2.0 - 1.0, d * 2.0 - 1.0, 1.0);
     return p.xyz / p.w;
 }
-float Hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+// Interleaved gradient noise (no sin(): precise on every GPU, no banding).
+float Hash(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }
 void main() {
     vec2 texel = u_Params.xy;
     float radius = u_Params.z;
@@ -261,7 +347,7 @@ void main() {
         if (suv.x < 0.0 || suv.x > 1.0 || suv.y < 0.0 || suv.y > 1.0) continue;
         float sceneZ = ViewPos(suv).z;
         float range = smoothstep(0.0, 1.0, radius / max(abs(P.z - sceneZ), 1e-4));
-        occlusion += (sceneZ >= S.z + 0.02 * radius ? 1.0 : 0.0) * range;
+        occlusion += (sceneZ >= S.z + max(0.02 * radius, 0.004 * abs(P.z)) ? 1.0 : 0.0) * range;   // depth-relative bias: no self-occlusion on far, grazing floors
     }
     o_Color = vec4(vec3(1.0 - occlusion / float(SAMPLES)), 1.0);
 }
@@ -381,7 +467,8 @@ vec3 Tonemap(vec3 c, int mode) {
     if (mode == 3) return clamp(Uncharted(c * 2.0) / Uncharted(vec3(11.2)), 0.0, 1.0);
     return clamp(c, 0.0, 1.0);
 }
-float Hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+// Interleaved gradient noise (no sin(): precise on every GPU, no banding).
+float Hash(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }
 
 void main() {
     float exposure = u_A.x, contrast = u_A.z, saturation = u_A.w;
