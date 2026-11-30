@@ -27,8 +27,12 @@ target_include_directories(LapisDiagnostics PRIVATE ${CMAKE_SOURCE_DIR}/Tests)
 lapis_set_warnings(LapisDiagnostics)
 
 # LapisEditor: the editor (menu bar, templates, play-in-editor, export).
-add_executable(LapisEditor Editor/Main.cpp)
+file(GLOB LAPIS_EDITOR_SOURCES CONFIGURE_DEPENDS Editor/*.cpp Editor/*.h)
+add_executable(LapisEditor ${LAPIS_EDITOR_SOURCES})
 target_link_libraries(LapisEditor PRIVATE LapisEngine)
+if(WIN32)
+    target_link_libraries(LapisEditor PRIVATE comdlg32 shell32 ole32)
+endif()
 lapis_set_warnings(LapisEditor)
 add_dependencies(LapisEditor LapisPlayer)
 if(WIN32)

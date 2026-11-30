@@ -45,6 +45,22 @@ std::optional<Project> Project::Parse(const std::string& text, const std::string
             if (!p.Graphics.Set(key.substr(9), v)) LAPIS_WARN("project.lapis line {}: bad graphics setting '{}'", lineNo, key);
         }
         else if (key == "GraphicsAPI") p.GraphicsAPI = value;
+        else if (key.rfind("Export.", 0) == 0) {
+            const std::string k = key.substr(7);
+            ExportSettings& e = p.Export;
+            if (k == "GameName") e.GameName = value;
+            else if (k == "Version") e.Version = value;
+            else if (k == "Company") e.Company = value;
+            else if (k == "Platform") e.Platform = value;
+            else if (k == "OutputDir") e.OutputDir = value;
+            else if (k == "Icon") e.IconPath = value;
+            else if (k == "Console") e.Console = ToBool(value);
+            else if (k == "WriteLogs") e.WriteLogs = ToBool(value);
+            else if (k == "CleanOutput") e.CleanOutput = ToBool(value);
+            else if (k == "ExcludeDevFiles") e.ExcludeDevFiles = ToBool(value);
+            else if (k == "OpenFolder") e.OpenFolder = ToBool(value);
+            else LAPIS_WARN("project.lapis line {}: unknown key '{}'", lineNo, key);
+        }
         else if (key == "Multithreading") p.Multithreading = ToBool(value);
         else if (key == "WorkerThreads") p.WorkerThreads = ToU32(value, 0);
         // Older project files (before the full graphics settings).
@@ -83,6 +99,15 @@ std::string Project::Serialize() const {
     o << "# Graphics API: Auto (DirectX 12 on Windows), DirectX 12 or OpenGL\nGraphicsAPI=" << GraphicsAPI << "\n";
     o << "# Game graphics settings (defaults of the exported game)\n";
     Graphics.Serialize(o, "Graphics.");
+    {
+        auto b = [](bool v) { return v ? "true" : "false"; };
+        const ExportSettings& e = Export;
+        o << "# Export settings (File > Export Game)\n"
+          << "Export.GameName=" << e.GameName << "\nExport.Version=" << e.Version << "\nExport.Company=" << e.Company
+          << "\nExport.Platform=" << e.Platform << "\nExport.OutputDir=" << e.OutputDir << "\nExport.Icon=" << e.IconPath
+          << "\nExport.Console=" << b(e.Console) << "\nExport.WriteLogs=" << b(e.WriteLogs) << "\nExport.CleanOutput=" << b(e.CleanOutput)
+          << "\nExport.ExcludeDevFiles=" << b(e.ExcludeDevFiles) << "\nExport.OpenFolder=" << b(e.OpenFolder) << "\n";
+    }
     o << "# Multithreading (WorkerThreads=0 means automatic)\n"
       << "Multithreading=" << (Multithreading ? "true" : "false") << "\nWorkerThreads=" << WorkerThreads << "\n";
     return o.str();

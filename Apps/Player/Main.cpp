@@ -13,6 +13,7 @@
 #include "../Common/AppUtils.h"
 
 #include "Lapis/Lapis.h"
+#include "Lapis/Runtime/Packager.h"
 #include "Lapis/Runtime/EntryPoint.h"
 
 using namespace Lapis;
@@ -86,6 +87,9 @@ Application* Lapis::CreateApplication(int argc, char** argv) {
         return nullptr;
     }
 
+    // Export settings baked into the game.
+    if (project->Export.Console && !args.Has("--console")) LapisApp::AttachConsole();
+
     ApplicationSpec spec;
     spec.Window.Title = project->Name;
     spec.Window.Width = (u32)std::stoul(args.Value("--width", std::to_string(project->Width)));
@@ -93,7 +97,8 @@ Application* Lapis::CreateApplication(int argc, char** argv) {
     spec.Window.VSync = project->Graphics.VSync && !args.Has("--novsync");
     spec.MSAASamples = project->Graphics.MSAASamples();
     spec.WorkerThreads = project->WorkerThreads;
-    spec.LogFile = (std::filesystem::path(LapisApp::ExeDir()) / "Logs" / (project->Name + ".log")).string();
+    if (project->Export.WriteLogs || args.Has("--console"))
+        spec.LogFile = (std::filesystem::path(LapisApp::ExeDir()) / "Logs" / (Packager::SafeName(project->Name) + ".log")).string();
     spec.MaxFrames = std::stoull(args.Value("--frames", "0"));
     spec.FixedFrameTime = args.Has("--fixed-dt");
     spec.GraphicsAPI = RHI::ResolveAPIChoice(args.Value("--api", project->GraphicsAPI));

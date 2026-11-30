@@ -18,6 +18,8 @@
     #endif
     #include <windows.h>
     #include <shellapi.h>
+    #include <commdlg.h>
+    #include <shlobj.h>
 #endif
 
 namespace LapisApp {
@@ -124,6 +126,108 @@ inline void SetEnv(const char* name, const char* value) {
     _putenv_s(name, value);
 #else
     setenv(name, value, 1);
+#endif
+}
+
+// ---- native file dialogs (blocking). Return "" when cancelled/unavailable. ----
+#if defined(_WIN32)
+inline std::wstring Widen(const std::string& s) {
+    if (s.empty()) return {};
+    const int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, nullptr, 0);
+    std::wstring w((size_t)n, L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, w.data(), n);
+    w.resize((size_t)n - 1);
+    return w;
+}
+inline std::string Narrow(const wchar_t* w) {
+    const int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, nullptr, 0, nullptr, nullptr);
+    if (n <= 1) return {};
+    std::string s((size_t)n, '\0');
+    WideCharToMultiByte(CP_UTF8, 0, w, -1, s.data(), n, nullptr, nullptr);
+    s.resize((size_t)n - 1);
+    return s;
+}
+#else
+inline std::string RunZenity(const std::string& args) {
+    if (std::getenv("LAPIS_NO_SHELL_OPEN")) return {};
+    FILE* p = popen(("zenity " + args + " 2>/dev/null").c_str(), "r");
+    if (!p) return {};
+    std::string out;
+    char buf[512];
+    while (fgets(buf, sizeof(buf), p)) out += buf;
+    pclose(p);
+    while (!out.empty() && (out.back() == '\n' || out.back() == '\r')) out.pop_back();
+    return out;
+}
+#endif
+
+// Picks a folder. `title` is shown in the dialog.
+inline std::string BrowseForFolder(const std::string& title, const std::string& initial = "") {
+#if defined(_WIN32)
+    (void)initial;
+    const HRESULT co = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    const std::wstring wtitle = Widen(title);
+    BROWSEINFOW bi{};
+    bi.lpszTitle = wtitle.c_str();
+    bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
+    std::string result;
+    if (PIDLIST_ABSOLUTE pidl = SHBrowseForFolderW(&bi)) {
+        wchar_t path[MAX_PATH * 4] = {};
+        if (SHGetPathFromIDListW(pidl, path)) result = Narrow(path);
+        CoTaskMemFree(pidl);
+    }
+    if (SUCCEEDED(co)) CoUninitialize();
+    return result;
+#else
+    std::string a = "--file-selection --directory --title='" + title + "'";
+    if (!initial.empty()) a += " --filename='" + initial + "/'";
+    return RunZenity(a);
+#endif
+}
+
+// Picks an existing file. filterName e.g. "Icons", patterns e.g. {"*.ico"}.
+inline std::string OpenFileDialog(const std::string& title, const std::string& filterName, const std::vector<std::string>& patterns) {
+#if defined(_WIN32)
+    std::wstring filter = Widen(filterName);
+    filter.push_back(L'\0');
+    std::wstring pat;
+    for (size_t i = 0; i < patterns.size(); ++i) { if (i) pat += L";"; pat += Widen(patterns[i]); }
+    filter += pat;
+    filter.push_back(L'\0');
+    filter += L"All files";
+    filter.push_back(L'\0');
+    filter += L"*.*";
+    filter.push_back(L'\0');
+    filter.push_back(L'\0');
+    wchar_t file[MAX_PATH * 4] = {};
+    const std::wstring wtitle = Widen(title);
+    OPENFILENAMEW ofn{};
+    ofn.lStructSize = sizeof(ofn);
+    ofn.lpstrFilter = filter.c_str();
+    ofn.lpstrFile = file;
+    ofn.nMaxFile = (DWORD)(sizeof(file) / sizeof(file[0]));
+    ofn.lpstrTitle = wtitle.c_str();
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    return GetOpenFileNameW(&ofn) ? Narrow(file) : std::string();
+#else
+    std::string a = "--file-selection --title='" + title + "' --file-filter='" + filterName + " |";
+    for (const auto& p : patterns) a += " " + p;
+    a += "'";
+    return RunZenity(a);
+#endif
+}
+
+// Starts another program without waiting for it.
+inline bool LaunchProcess(const std::string& exe, const std::string& args = "") {
+#if defined(_WIN32)
+    const std::wstring wexe = Widen(exe), wargs = Widen(args);
+    const std::wstring dir = Widen(std::filesystem::path(exe).parent_path().string());
+    const auto r = (INT_PTR)ShellExecuteW(nullptr, L"open", wexe.c_str(), wargs.empty() ? nullptr : wargs.c_str(), dir.c_str(), SW_SHOWNORMAL);
+    return r > 32;
+#else
+    if (std::getenv("LAPIS_NO_SHELL_OPEN")) return false;
+    const std::string cmd = "'" + exe + "' " + args + " >/dev/null 2>&1 &";
+    return std::system(cmd.c_str()) == 0;
 #endif
 }
 

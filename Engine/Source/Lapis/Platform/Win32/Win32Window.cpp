@@ -279,7 +279,9 @@ bool Win32Window::Init() {
     wc.lpfnWndProc = StaticWndProc;
     wc.hInstance = m_Instance;
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-    wc.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+    // Exported games carry their icon as resource 1 (see Packager); fall back to the default.
+    wc.hIcon = LoadIconW(m_Instance, MAKEINTRESOURCEW(1));
+    if (!wc.hIcon) wc.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
     wc.lpszClassName = kWindowClass;
     RegisterClassExW(&wc);
 

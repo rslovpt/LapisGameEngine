@@ -62,6 +62,26 @@ bool UIContext::RibbonButton(Icon icon, const std::string& label, float x, float
     return hovered && m_MousePressed;
 }
 
+void UIContext::SetFocus(const std::string& id, const std::string& text) {
+    if (m_FocusID && m_FocusID != FieldID(id)) { m_PendingCommitID = m_FocusID; m_PendingCommit = m_EditBuffer; }
+    m_FocusID = FieldID(id);
+    m_FocusSeen = true;
+    m_EditBuffer = text;
+    m_SelAnchor = 0;
+    m_Caret = (int)text.size();
+    m_EditScroll = 0.0f;
+}
+
+void UIContext::BeginOverlay(float x, float y, float w, float h) {
+    m_BuildingPopup = true;
+    m_PopupRects.push_back({x, y, w, h});
+    m_R.Shadow(x + 2, y + 4, w, h, Style.PopupRounding, 10.0f, Style.ShadowColor);
+    m_R.Rect(x, y, w, h, Style.Popup, Style.PopupRounding);
+    m_R.RectOutline(x, y, w, h, Style.Border, 1.0f, Style.PopupRounding);
+}
+
+void UIContext::EndOverlay() { m_BuildingPopup = !m_MenuStack.empty(); }
+
 void UIContext::Tooltip(const std::string& text) {
     if (!m_LastHovered || text.empty()) return;
     m_TooltipText = text;
@@ -437,6 +457,11 @@ void UIContext::OpenPopup(const std::string& id) {
     m_OpenPath = {"#popup:" + id};
     m_PopupAnchor = m_Mouse;
     m_MenuClickConsumed = true;
+}
+
+void UIContext::OpenPopup(const std::string& id, float x, float y) {
+    OpenPopup(id);
+    m_PopupAnchor = {x, y};
 }
 
 bool UIContext::BeginPopup(const std::string& id, float width) {

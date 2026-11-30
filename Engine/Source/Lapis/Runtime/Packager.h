@@ -6,6 +6,8 @@
 //   <OutputDir>/Content/     the project folder
 //   <OutputDir>/README.txt
 //
+// Options come from project.Export (game name, version, icon, console, ...).
+//
 // The project is validated first: scenes must parse, referenced models,
 // textures and scripts must exist and every .luau file must compile.
 
@@ -39,6 +41,11 @@ Result Package(const Project& project, const std::string& runtimePath, const std
 
 // "My Game!" -> "My_Game_"
 std::string SafeName(const std::string& name);
+
+// Platform this build of the engine can export for ("Windows" or "Linux").
+const char* HostPlatform();
+// Default output folder for a project: <exports root>/<SafeName(GameName)>.
+std::string DefaultOutputDir(const Project& project, const std::string& exportsRoot);
 
 // Default runtime location: LapisPlayer(.exe) next to the running executable.
 std::string DefaultRuntimePath();

@@ -4,9 +4,21 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
+#include <vector>
 #include <set>
 
 #include "luacode.h"
+
+#if defined(_WIN32)
+    #ifndef WIN32_LEAN_AND_MEAN
+        #define WIN32_LEAN_AND_MEAN
+    #endif
+    #ifndef NOMINMAX
+        #define NOMINMAX
+    #endif
+    #include <windows.h>
+#endif
 
 #include "Lapis/Core/FileSystem.h"
 #include "Lapis/Core/Log.h"
@@ -62,6 +74,60 @@ std::string SafeName(const std::string& name) {
     std::string out;
     for (char c : name) out += (std::isalnum((unsigned char)c) || c == '-' || c == '_') ? c : '_';
     return out.empty() ? "Game" : out;
+}
+
+const char* HostPlatform() {
+#if defined(_WIN32)
+    return "Windows";
+#else
+    return "Linux";
+#endif
+}
+
+std::string DefaultOutputDir(const Project& project, const std::string& exportsRoot) {
+    return (fs::path(exportsRoot) / SafeName(project.GameName())).string();
+}
+
+namespace {
+    // Files that belong to development, not to the shipped game.
+    bool IsDevFile(const fs::path& rel) {
+        for (const auto& part : rel) {
+            const std::string p = part.string();
+            if (p == "Saved" || p == "Logs" || p == "Export" || p == "__pycache__") return true;
+        }
+        const std::string ext = rel.extension().string();
+        return ext == ".blend" || ext == ".blend1" || ext == ".bak" || ext == ".tmp" || ext == ".psd" || ext == ".kra";
+    }
+
+#if defined(_WIN32)
+    // Embeds an .ico file into the exe as RT_ICON + RT_GROUP_ICON (id 1).
+    bool EmbedIcon(const fs::path& exe, const fs::path& ico, std::string& error) {
+        std::ifstream in(ico, std::ios::binary);
+        std::vector<u8> data((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        auto u16 = [&](size_t o) { return (u32)data[o] | ((u32)data[o + 1] << 8); };
+        auto u32v = [&](size_t o) { return (u32)data[o] | ((u32)data[o + 1] << 8) | ((u32)data[o + 2] << 16) | ((u32)data[o + 3] << 24); };
+        if (data.size() < 6 || u16(0) != 0 || u16(2) != 1) { error = "not a valid .ico file"; return false; }
+        const u32 count = u16(4);
+        if (count == 0 || data.size() < 6 + count * 16) { error = "the .ico file has no images"; return false; }
+        HANDLE h = BeginUpdateResourceW(exe.wstring().c_str(), FALSE);
+        if (!h) { error = "cannot open the exe for writing"; return false; }
+        std::vector<u8> group = {0, 0, 1, 0, u8(count & 0xFF), u8(count >> 8)};
+        for (u32 i = 0; i < count; ++i) {
+            const size_t e = 6 + i * 16;
+            const u32 size = u32v(e + 8), offset = u32v(e + 12);
+            if ((size_t)offset + size > data.size()) { EndUpdateResourceW(h, TRUE); error = "the .ico file is truncated"; return false; }
+            if (!UpdateResourceW(h, MAKEINTRESOURCEW(3) /*RT_ICON*/, MAKEINTRESOURCEW(i + 1), MAKELANGID(LANG_NEUTRAL, SUBLANG_NEUTRAL),
+                                 &data[offset], size)) { EndUpdateResourceW(h, TRUE); error = "UpdateResource failed"; return false; }
+            for (int b = 0; b < 12; ++b) group.push_back(data[e + b]);   // width..bytesInRes
+            group.push_back(u8((i + 1) & 0xFF));
+            group.push_back(u8((i + 1) >> 8));
+        }
+        if (!UpdateResourceW(h, MAKEINTRESOURCEW(14) /*RT_GROUP_ICON*/, MAKEINTRESOURCEW(1), MAKELANGID(LANG_NEUTRAL, SUBLANG_NEUTRAL),
+                             group.data(), (DWORD)group.size())) { EndUpdateResourceW(h, TRUE); error = "UpdateResource failed"; return false; }
+        if (!EndUpdateResourceW(h, FALSE)) { error = "could not save the icon into the exe"; return false; }
+        return true;
+    }
+#endif
 }
 
 std::string DefaultRuntimePath() {
@@ -121,19 +187,32 @@ Result Package(const Project& project, const std::string& runtimePath, const std
     r.Ok = false;
 
     std::error_code ec;
+    const ExportSettings& opt = project.Export;
+    if (!opt.Platform.empty() && opt.Platform != HostPlatform()) {
+        r.Errors.push_back("exporting for " + opt.Platform + " is not possible from this " + HostPlatform() + " build yet");
+        return r;
+    }
     if (!fs::exists(runtimePath, ec)) { r.Errors.push_back("runtime not found: " + runtimePath); return r; }
+    fs::path icon;
+    if (!opt.IconPath.empty()) {
+        icon = fs::path(opt.IconPath).is_absolute() ? fs::path(opt.IconPath) : fs::path(project.Directory) / opt.IconPath;
+        if (!fs::exists(icon, ec)) { r.Errors.push_back("icon not found: " + icon.string()); return r; }
+        if (icon.extension() != ".ico") { r.Errors.push_back("the icon must be a .ico file: " + icon.string()); return r; }
+    }
 
     // Plan the copy so progress can be measured in bytes.
     struct Item { fs::path From, To; u64 Size; };
     std::vector<Item> items;
     std::vector<fs::path> dirs;
-    const std::string name = SafeName(project.Name);
+    const std::string name = SafeName(project.GameName());
     const fs::path out(outputDir);
     const fs::path exe = out / (name + fs::path(runtimePath).extension().string());
     items.push_back({runtimePath, exe, (u64)fs::file_size(runtimePath, ec)});
     for (auto& entry : fs::recursive_directory_iterator(project.Directory)) {
         const fs::path rel = fs::relative(entry.path(), project.Directory);
         if (rel.empty() || rel.string()[0] == '.') continue;
+        if (opt.ExcludeDevFiles && IsDevFile(rel)) continue;
+        if (rel == fs::path(Project::FileName)) continue;   // written below with the export name
         if (entry.is_directory()) dirs.push_back(out / "Content" / rel);
         else items.push_back({entry.path(), out / "Content" / rel, (u64)entry.file_size(ec)});
     }
@@ -142,7 +221,8 @@ Result Package(const Project& project, const std::string& runtimePath, const std
     total = std::max<u64>(total, 1);
 
     report(0.1f, "Preparing output folder...");
-    fs::remove_all(out / "Content", ec);
+    if (opt.CleanOutput) fs::remove_all(out / "Content", ec);
+    ec.clear();
     fs::create_directories(out / "Content", ec);
     if (ec) { r.Errors.push_back("cannot create " + out.string() + ": " + ec.message()); return r; }
     for (const fs::path& d : dirs) fs::create_directories(d, ec);
@@ -156,9 +236,33 @@ Result Package(const Project& project, const std::string& runtimePath, const std
         if (it.To != exe) ++r.FilesCopied;
     }
     fs::permissions(exe, fs::perms::owner_exec | fs::perms::group_exec | fs::perms::others_exec, fs::perm_options::add, ec);
-    FileSystem::WriteText((out / "README.txt").string(),
-        project.Name + "\n\nMade with the Lapis Engine.\nRun " + exe.filename().string() +
-        " to play. Logs are written to the Logs folder next to it.\n");
+
+    // The shipped project file carries the game's name.
+    Project shipped = project;
+    shipped.Name = project.GameName();
+    shipped.Export.OutputDir.clear();
+    if (!FileSystem::WriteText((out / "Content" / Project::FileName).string(), shipped.Serialize())) {
+        r.Errors.push_back("could not write Content/project.lapis");
+        return r;
+    }
+    ++r.FilesCopied;
+
+    if (!icon.empty()) {
+#if defined(_WIN32)
+        std::string iconError;
+        if (EmbedIcon(exe, icon, iconError)) r.Messages.push_back("icon: " + icon.filename().string());
+        else r.Messages.push_back("warning: icon not applied (" + iconError + ")");
+#else
+        r.Messages.push_back("warning: icons are embedded on Windows only");
+#endif
+    }
+
+    std::string readme = project.GameName() + (opt.Version.empty() ? "" : " " + opt.Version) + "\n";
+    if (!opt.Company.empty()) readme += "by " + opt.Company + "\n";
+    readme += "\nMade with the Lapis Engine.\nRun " + exe.filename().string() + " to play.";
+    if (opt.WriteLogs) readme += " Logs are written to the Logs folder next to it.";
+    readme += "\n";
+    FileSystem::WriteText((out / "README.txt").string(), readme);
 
     r.OutputDir = out.string();
     r.ExePath = exe.string();

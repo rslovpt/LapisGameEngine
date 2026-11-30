@@ -148,6 +148,9 @@ public:
     bool CheckboxAt(const std::string& id, bool& value, float x, float y, float size);
     // True the frame a field / drag / combo interaction began (record undo here).
     bool ItemActivated() const { return m_ItemActivated; }
+    bool ConsumeActivated() { const bool a = m_ItemActivated; m_ItemActivated = false; return a; }
+    // Gives a text field keyboard focus (e.g. rename on F2), with all text selected.
+    void SetFocus(const std::string& id, const std::string& text);
     bool WantsKeyboard() const { return m_FocusID != 0; }     // a text field is being edited
     void ClearFocus() { m_FocusID = 0; }
 
@@ -158,6 +161,10 @@ public:
     // Context menu: OpenPopup(id) on right click, then each frame
     // if (BeginPopup(id)) { MenuItem(...); EndPopup(); }
     void OpenPopup(const std::string& id);
+    void OpenPopup(const std::string& id, float x, float y);   // at a position (e.g. under a button)
+    bool IsPopupOpen(const std::string& id) const { return !m_OpenPath.empty() && m_OpenPath[0] == "#popup:" + id; }
+    // True while this field / drag widget is being edited.
+    bool IsActive(const std::string& id) const { const u64 f = FieldID(id); return m_FocusID == f || m_DragID == f; }
     bool BeginPopup(const std::string& id, float width = 220.0f);
     void EndPopup() { EndMenu(); }
     // Modal dialog (dims everything else). Returns the content rect via x/y/w/h.
@@ -170,7 +177,12 @@ public:
     bool BeginDock(const std::string& title, Icon icon, float x, float y, float w, float h, bool* open = nullptr);
     void EndDock();
 
-    void Tooltip(const std::string& text);    // for the last hovered item (shows after a short delay)
+    void Tooltip(const std::string& text);
+
+    // Free-form floating overlay (palettes, pickers) drawn after everything
+    // else: blocks clicks to what's underneath like a popup.
+    void BeginOverlay(float x, float y, float w, float h);
+    void EndOverlay();    // for the last hovered item (shows after a short delay)
 
     // --- clipboard (set by the application) ---
     std::function<std::string()> GetClipboard;
