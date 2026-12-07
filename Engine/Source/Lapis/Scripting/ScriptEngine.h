@@ -18,6 +18,7 @@
 //
 // See Docs/Scripting.md for the full API.
 
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -66,7 +67,7 @@ public:
     int  ReloadChangedScripts();
     bool HotReloadEnabled = true;
 
-    lua_State* GetState() const { return m_L; }
+    lua_State* GetState() const { return m_State.get(); }
     Scene*     GetScene() const { return m_Scene; }
 
     const std::vector<std::string>& GetErrors() const { return m_Errors; }
@@ -92,7 +93,9 @@ private:
     long long FileStamp(const std::string& path) const;
     bool CallMethod(int instanceRef, const char* method, int nargs, EntityID entityForErrors);
 
-    lua_State* m_L = nullptr;
+    struct StateDeleter { void operator()(lua_State* L) const noexcept; };
+    std::unique_ptr<lua_State, StateDeleter> m_State;   // owns the VM (lua_close on destruction)
+    lua_State* State() const { return m_State.get(); }
     Scene*     m_Scene = nullptr;
     std::unordered_map<std::string, int> m_Modules;      // path -> registry ref of script table
     std::unordered_map<std::string, long long> m_Stamps; // path -> file timestamp when loaded

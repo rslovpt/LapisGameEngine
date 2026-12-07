@@ -9,6 +9,11 @@
 
 namespace Lapis {
 
+// GPU memory: packed 32-bit HDR color (half of RGBA16F; alpha is never read)
+// and 16-bit shadow depth (half of D32F; each cascade's depth range is small).
+constexpr RHI::Format HDRFormat = RHI::Format::RG11B10F;
+constexpr RHI::Format ShadowFormat = RHI::Format::D16;
+
 namespace {
 constexpr u32 MaxPointLights = (u32)ShaderTypes::MaxPointLights;
 
@@ -19,7 +24,7 @@ std::vector<RHI::VertexAttribute> MeshLayout(bool instanced, bool full) {
     if (full) {
         a.push_back({1, 0, AttribFormat::Float3, 12});
         a.push_back({2, 0, AttribFormat::Float2, 24});
-        a.push_back({8, 0, AttribFormat::Float4, 32});   // vertex color
+        a.push_back({8, 0, AttribFormat::UNorm8x4, 32});   // packed vertex color
     }
     if (instanced) {
         for (u8 i = 0; i < 4; ++i) a.push_back({u8(3 + i), 1, AttribFormat::Float4, u32(i * 16)});   // model columns
@@ -79,7 +84,7 @@ bool Renderer::Init(RHI::Device& device, u32 width, u32 height, u32 msaaSamples)
     m_White = Texture2D::CreateSolid({1, 1, 1, 1});
     m_Black = Texture2D::CreateSolid({0, 0, 0, 1});
     m_ShadowMapSize = m_ShadowSettings.MapSize;
-    CreateTarget(m_ShadowMap, m_ShadowMapSize, m_ShadowMapSize, RHI::Format::None, RHI::Format::D32F, 1, "ShadowMap");
+    CreateTarget(m_ShadowMap, m_ShadowMapSize, m_ShadowMapSize, RHI::Format::None, ShadowFormat, 1, "ShadowMap");
     CreatePostTargets();
     CreatePipelines();
     if (!m_P.Lit || !m_P.Shadow || !m_P.Sky || !m_P.Composite || !m_P.Line) {
@@ -109,7 +114,7 @@ void Renderer::CreatePipelines() {
     auto none = [](PipelineDesc&) {};
 
     // Scene pipelines (HDR target, MSAA).
-    m_P.Lit = make("Lit", RF::RGBA16F, RF::D24, m_Samples, [](PipelineDesc& d) {
+    m_P.Lit = make("Lit", HDRFormat, RF::D24, m_Samples, [](PipelineDesc& d) {
         d.Attributes = MeshLayout(true, true);
         d.Strides[0] = sizeof(Vertex);
         d.Strides[1] = sizeof(Mat4) + sizeof(Vec4);
@@ -117,14 +122,14 @@ void Renderer::CreatePipelines() {
         d.Depth = DepthMode::Less;
         d.Blend = BlendMode::Opaque;
     });
-    m_P.Sky = make("Sky", RF::RGBA16F, RF::D24, m_Samples, [](PipelineDesc& d) { d.Depth = DepthMode::LessEqualRead; });
-    m_P.Line = make("Line", RF::RGBA16F, RF::D24, m_Samples, [](PipelineDesc& d) {
+    m_P.Sky = make("Sky", HDRFormat, RF::D24, m_Samples, [](PipelineDesc& d) { d.Depth = DepthMode::LessEqualRead; });
+    m_P.Line = make("Line", HDRFormat, RF::D24, m_Samples, [](PipelineDesc& d) {
         d.Attributes = {{0, 0, AttribFormat::Float3, 0}, {1, 0, AttribFormat::Float4, 12}};
         d.Strides[0] = sizeof(DebugVertex);
         d.Prim = Topology::Lines;
         d.Depth = DepthMode::Less;
     });
-    m_P.Shadow = make("Shadow", RF::None, RF::D32F, 1, [](PipelineDesc& d) {
+    m_P.Shadow = make("Shadow", RF::None, ShadowFormat, 1, [](PipelineDesc& d) {
         d.Attributes = MeshLayout(true, false);
         d.Strides[0] = sizeof(Vertex);
         d.Strides[1] = sizeof(Mat4) + sizeof(Vec4);
@@ -136,8 +141,8 @@ void Renderer::CreatePipelines() {
     // Post (single-sampled).
     m_P.SSAO = make("SSAO", RF::RGBA8, RF::None, 1, none);
     m_P.Blur = make("Blur", RF::RGBA8, RF::None, 1, none);
-    m_P.BloomDown = make("BloomDown", RF::RGBA16F, RF::None, 1, none);
-    m_P.BloomUp = make("BloomUp", RF::RGBA16F, RF::None, 1, [](PipelineDesc& d) { d.Blend = BlendMode::Additive; });
+    m_P.BloomDown = make("BloomDown", HDRFormat, RF::None, 1, none);
+    m_P.BloomUp = make("BloomUp", HDRFormat, RF::None, 1, [](PipelineDesc& d) { d.Blend = BlendMode::Additive; });
     m_P.Composite = make("Composite", RF::RGBA8, RF::None, 1, none);
     m_P.FXAA = make("FXAA", RF::RGBA8, RF::None, 1, none);
     m_P.Upscale = make("Upscale", RF::RGBA8, RF::None, 1, none);
@@ -196,8 +201,8 @@ void Renderer::CreatePostTargets() {
     m_RenderWidth = std::max(1u, (u32)std::lround(m_Width * scale));
     m_RenderHeight = std::max(1u, (u32)std::lround(m_Height * scale));
     const u32 rw = m_RenderWidth, rh = m_RenderHeight;
-    CreateTarget(m_HDR, rw, rh, Format::RGBA16F, Format::D24, m_Samples, "HDR");
-    CreateTarget(m_Resolve, rw, rh, Format::RGBA16F, Format::D24, 1, "Resolve");
+    CreateTarget(m_HDR, rw, rh, HDRFormat, Format::D24, m_Samples, "HDR");
+    CreateTarget(m_Resolve, rw, rh, HDRFormat, Format::D24, 1, "Resolve");
     CreateTarget(m_AO, rw / 2, rh / 2, Format::RGBA8, Format::None, 1, "SSAO");
     CreateTarget(m_AOBlur, rw / 2, rh / 2, Format::RGBA8, Format::None, 1, "SSAOBlur");
     CreateTarget(m_LDR[0], rw, rh, Format::RGBA8, Format::None, 1, "LDR0");
@@ -209,9 +214,9 @@ void Renderer::CreatePostTargets() {
     size_t level = 0;
     for (; level < 6 && w >= 8 && h >= 8; ++level, w /= 2, h /= 2) {
         if (level >= m_BloomMips.size()) m_BloomMips.emplace_back();
-        CreateTarget(m_BloomMips[level], w, h, Format::RGBA16F, Format::None, 1, "Bloom");
+        CreateTarget(m_BloomMips[level], w, h, HDRFormat, Format::None, 1, "Bloom");
     }
-    if (level == 0) { if (m_BloomMips.empty()) m_BloomMips.emplace_back(); CreateTarget(m_BloomMips[0], 1, 1, Format::RGBA16F, Format::None, 1, "Bloom"); level = 1; }
+    if (level == 0) { if (m_BloomMips.empty()) m_BloomMips.emplace_back(); CreateTarget(m_BloomMips[0], 1, 1, HDRFormat, Format::None, 1, "Bloom"); level = 1; }
     for (size_t i = level; i < m_BloomMips.size(); ++i) DestroyTarget(m_BloomMips[i]);
     m_BloomMips.resize(level);
     m_HasPrevFrame = false;
@@ -237,7 +242,7 @@ void Renderer::SetMSAA(u32 samples) {
     samples = std::max<u32>(1, std::min<u32>(samples, m_Device->GetInfo().MaxSamples));
     if (samples == m_Samples) return;
     m_Samples = samples;
-    CreateTarget(m_HDR, m_RenderWidth, m_RenderHeight, RHI::Format::RGBA16F, RHI::Format::D24, m_Samples, "HDR");
+    CreateTarget(m_HDR, m_RenderWidth, m_RenderHeight, HDRFormat, RHI::Format::D24, m_Samples, "HDR");
     CreatePipelines();   // scene pipelines are created for a sample count
     m_HasPrevFrame = false;
 }
@@ -254,7 +259,7 @@ void Renderer::BeginFrame(const CameraView& camera, const Environment& env) {
     m_Stats = {};
     if (m_Initialized && m_ShadowSettings.MapSize != m_ShadowMapSize) {
         m_ShadowMapSize = m_ShadowSettings.MapSize;
-        CreateTarget(m_ShadowMap, m_ShadowMapSize, m_ShadowMapSize, RHI::Format::None, RHI::Format::D32F, 1, "ShadowMap");
+        CreateTarget(m_ShadowMap, m_ShadowMapSize, m_ShadowMapSize, RHI::Format::None, ShadowFormat, 1, "ShadowMap");
     }
 }
 
@@ -374,7 +379,7 @@ void Renderer::ShadowPass(ShadowCascades& out) {
         out.LightSpace[c] = lightSpace;
         out.Splits[c] = f;
         out.Texel[c] = texelWorld;
-        out.Bias[c] = 0.75f * texelWorld / (back + radius);   // in 0..1 depth units
+        out.Bias[c] = std::max(0.75f * texelWorld / (back + radius), 2.0f / 65535.0f);   // 0..1 depth units, >= 2 D16 steps
 
         const Frustum lightFrustum(lightSpace);
         std::vector<const DrawItem*> casters;

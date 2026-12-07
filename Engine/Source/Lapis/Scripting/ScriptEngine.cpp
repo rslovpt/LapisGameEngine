@@ -1,4 +1,6 @@
 #include "Lapis/Scripting/ScriptEngine.h"
+
+#include "Lapis/Core/Memory.h"
 #include "Lapis/Scripting/Python/PythonScripting.h"
 
 #include <cstdio>
@@ -471,11 +473,8 @@ bool WriteFile(lua_State* L, bool append) {
     const char* text = luaL_checklstring(L, 2, &len);
     std::error_code ec;
     std::filesystem::create_directories(path.parent_path(), ec);
-    std::FILE* f = std::fopen(path.string().c_str(), append ? "ab" : "wb");
-    if (!f) return false;
-    const bool ok = std::fwrite(text, 1, len, f) == len;
-    std::fclose(f);
-    return ok;
+    const UniqueFile f = OpenFile(path.string(), append ? "ab" : "wb");
+    return f && std::fwrite(text, 1, len, f.get()) == len;
 }
 int F_Write(lua_State* L)  { lua_pushboolean(L, WriteFile(L, false)); return 1; }
 int F_Append(lua_State* L) { lua_pushboolean(L, WriteFile(L, true)); return 1; }
@@ -686,61 +685,60 @@ Color = {
 // ScriptEngine
 // ============================================================================
 ScriptEngine::ScriptEngine(Scene* scene) : m_Scene(scene) {
-    m_L = luaL_newstate();
-    lua_callbacks(m_L)->userdata = this;
-    luaL_openlibs(m_L);
+    m_State.reset(luaL_newstate());
+    lua_callbacks(State())->userdata = this;
+    luaL_openlibs(State());
 
-    lua_pushcfunction(m_L, L_Print, "print"); lua_setglobal(m_L, "print");
-    lua_pushcfunction(m_L, L_Warn, "warn");   lua_setglobal(m_L, "warn");
+    lua_pushcfunction(State(), L_Print, "print"); lua_setglobal(State(), "print");
+    lua_pushcfunction(State(), L_Warn, "warn");   lua_setglobal(State(), "warn");
 
-    luaL_newmetatable(m_L, EntityMeta);
-    lua_pushcfunction(m_L, E_Index, "Entity.__index");       lua_setfield(m_L, -2, "__index");
-    lua_pushcfunction(m_L, E_NewIndex, "Entity.__newindex"); lua_setfield(m_L, -2, "__newindex");
-    lua_pushcfunction(m_L, E_Eq, "Entity.__eq");             lua_setfield(m_L, -2, "__eq");
-    lua_pushcfunction(m_L, E_ToString, "Entity.__tostring"); lua_setfield(m_L, -2, "__tostring");
-    lua_pushstring(m_L, "Entity");                           lua_setfield(m_L, -2, "__type");
-    lua_pop(m_L, 1);
+    luaL_newmetatable(State(), EntityMeta);
+    lua_pushcfunction(State(), E_Index, "Entity.__index");       lua_setfield(State(), -2, "__index");
+    lua_pushcfunction(State(), E_NewIndex, "Entity.__newindex"); lua_setfield(State(), -2, "__newindex");
+    lua_pushcfunction(State(), E_Eq, "Entity.__eq");             lua_setfield(State(), -2, "__eq");
+    lua_pushcfunction(State(), E_ToString, "Entity.__tostring"); lua_setfield(State(), -2, "__tostring");
+    lua_pushstring(State(), "Entity");                           lua_setfield(State(), -2, "__type");
+    lua_pop(State(), 1);
 
-    RegisterLib(m_L, "Scene", {{"Find", S_Find}, {"Spawn", S_Spawn}, {"Destroy", S_Destroy},
+    RegisterLib(State(), "Scene", {{"Find", S_Find}, {"Spawn", S_Spawn}, {"Destroy", S_Destroy},
                                {"GetCamera", S_GetCamera}, {"GetEntities", S_GetEntities},
                                {"SetSun", S_SetSun}, {"SetFog", S_SetFog}, {"SetExposure", S_SetExposure},
                                {"SetSky", S_SetSky}, {"SetDebugColliders", S_SetDebugColliders}});
-    RegisterLib(m_L, "Input", {{"IsKeyDown", I_IsKeyDown}, {"WasKeyPressed", I_WasKeyPressed},
+    RegisterLib(State(), "Input", {{"IsKeyDown", I_IsKeyDown}, {"WasKeyPressed", I_WasKeyPressed},
                                {"WasKeyReleased", I_WasKeyReleased}, {"IsMouseDown", I_IsMouseDown},
                                {"WasMousePressed", I_WasMousePressed}, {"GetMousePosition", I_GetMousePosition},
                                {"GetMouseDelta", I_GetMouseDelta}, {"GetScroll", I_GetScroll}});
-    RegisterLib(m_L, "Physics", {{"Raycast", P_Raycast}, {"OverlapSphere", P_OverlapSphere},
+    RegisterLib(State(), "Physics", {{"Raycast", P_Raycast}, {"OverlapSphere", P_OverlapSphere},
                                  {"SetGravity", P_SetGravity}, {"GetGravity", P_GetGravity}});
-    RegisterLib(m_L, "Debug", {{"Log", L_Print}, {"Warn", L_Warn}, {"DrawLine", D_DrawLine}});
-    RegisterLib(m_L, "Time", {{"Now", T_Now}});
-    RegisterLib(m_L, "Perf", {{"Get", Perf_Get}, {"FPS", Perf_FPS}});
-    RegisterLib(m_L, "File", {{"Write", F_Write}, {"Append", F_Append}, {"Read", F_Read}, {"Exists", F_Exists},
+    RegisterLib(State(), "Debug", {{"Log", L_Print}, {"Warn", L_Warn}, {"DrawLine", D_DrawLine}});
+    RegisterLib(State(), "Time", {{"Now", T_Now}});
+    RegisterLib(State(), "Perf", {{"Get", Perf_Get}, {"FPS", Perf_FPS}});
+    RegisterLib(State(), "File", {{"Write", F_Write}, {"Append", F_Append}, {"Read", F_Read}, {"Exists", F_Exists},
                               {"Delete", F_Delete}, {"List", F_List}, {"SaveFolder", F_SaveFolder}});
-    RegisterLib(m_L, "HUD", {{"Text", H_Text}, {"Rect", H_Rect}, {"ScreenSize", H_ScreenSize}});
-    RegisterLib(m_L, "App", {{"Quit", A_Quit}, {"SetTitle", A_SetTitle}, {"LockCursor", A_LockCursor}});
-    RegisterLib(m_L, "Graphics", {{"Get", G_Get}, {"Set", G_Set}, {"Apply", G_Apply}, {"Preset", G_Preset}, {"Reset", G_Reset},
+    RegisterLib(State(), "HUD", {{"Text", H_Text}, {"Rect", H_Rect}, {"ScreenSize", H_ScreenSize}});
+    RegisterLib(State(), "App", {{"Quit", A_Quit}, {"SetTitle", A_SetTitle}, {"LockCursor", A_LockCursor}});
+    RegisterLib(State(), "Graphics", {{"Get", G_Get}, {"Set", G_Set}, {"Apply", G_Apply}, {"Preset", G_Preset}, {"Reset", G_Reset},
                                   {"Save", G_Save}, {"Load", G_Load}, {"Options", G_Options}, {"Categories", G_Categories},
                                   {"Settings", G_Settings}, {"GPU", G_GPU}});
 
     // The prelude defines real globals, so it runs on the main state (not sandboxed).
     {
         size_t size = 0;
-        char* bytecode = luau_compile(Prelude, std::strlen(Prelude), nullptr, &size);
-        if (luau_load(m_L, "=prelude", bytecode, size, 0) != 0 || lua_pcall(m_L, 0, 0, 0) != LUA_OK) {
-            ReportError(lua_tostring(m_L, -1));
-            lua_pop(m_L, 1);
+        const MallocPtr<char> bytecode(luau_compile(Prelude, std::strlen(Prelude), nullptr, &size));
+        if (luau_load(State(), "=prelude", bytecode.get(), size, 0) != 0 || lua_pcall(State(), 0, 0, 0) != LUA_OK) {
+            ReportError(lua_tostring(State(), -1));
+            lua_pop(State(), 1);
         }
-        std::free(bytecode);
     }
 
     // Make all globals/builtins read-only; each script gets its own
     // writable environment via luaL_sandboxthread.
-    luaL_sandbox(m_L);
+    luaL_sandbox(State());
 }
 
-ScriptEngine::~ScriptEngine() {
-    if (m_L) lua_close(m_L);
-}
+void ScriptEngine::StateDeleter::operator()(lua_State* L) const noexcept { lua_close(L); }
+
+ScriptEngine::~ScriptEngine() = default;   // m_State closes the VM
 
 void ScriptEngine::ReportError(const std::string& message) {
     LAPIS_ERROR("[Luau] {}", message);
@@ -749,15 +747,14 @@ void ScriptEngine::ReportError(const std::string& message) {
 
 bool ScriptEngine::RunString(const std::string& source, const std::string& chunkName) {
     size_t size = 0;
-    char* bytecode = luau_compile(source.data(), source.size(), nullptr, &size);
-    lua_State* T = lua_newthread(m_L);
+    const MallocPtr<char> bytecode(luau_compile(source.data(), source.size(), nullptr, &size));
+    lua_State* T = lua_newthread(State());
     luaL_sandboxthread(T);
-    const int loadStatus = luau_load(T, chunkName.c_str(), bytecode, size, 0);
-    std::free(bytecode);
+    const int loadStatus = luau_load(T, chunkName.c_str(), bytecode.get(), size, 0);
     bool ok = loadStatus == 0;
     if (!ok) ReportError(lua_tostring(T, -1));
     else if (lua_pcall(T, 0, 0, 0) != LUA_OK) { ReportError(lua_tostring(T, -1)); ok = false; }
-    lua_pop(m_L, 1); // thread
+    lua_pop(State(), 1); // thread
     return ok;
 }
 
@@ -778,12 +775,11 @@ int ScriptEngine::CompileModule(const std::string& path) {
     if (!src) { ReportError("cannot read script '" + path + "'"); return -1; }
 
     size_t size = 0;
-    char* bytecode = luau_compile(src->data(), src->size(), nullptr, &size);
-    lua_State* T = lua_newthread(m_L);
+    const MallocPtr<char> bytecode(luau_compile(src->data(), src->size(), nullptr, &size));
+    lua_State* T = lua_newthread(State());
     luaL_sandboxthread(T);
     const std::string chunk = "@" + path;
-    const int status = luau_load(T, chunk.c_str(), bytecode, size, 0);
-    std::free(bytecode);
+    const int status = luau_load(T, chunk.c_str(), bytecode.get(), size, 0);
 
     int ref = -1;
     if (status != 0) {
@@ -795,7 +791,7 @@ int ScriptEngine::CompileModule(const std::string& path) {
     } else {
         ref = lua_ref(T, -1);
     }
-    lua_pop(m_L, 1); // thread
+    lua_pop(State(), 1); // thread
     return ref;
 }
 
@@ -828,23 +824,23 @@ int ScriptEngine::ReloadChangedScripts() {
             // Replace the contents of the existing module table in place, so
             // every running instance (whose __index is that table) sees the
             // new functions/defaults while keeping its own state on `self`.
-            lua_getref(m_L, ref);                       // old
+            lua_getref(State(), ref);                       // old
             std::vector<std::string> keys;
-            lua_pushnil(m_L);
-            while (lua_next(m_L, -2)) {
-                if (lua_type(m_L, -2) == LUA_TSTRING) keys.emplace_back(lua_tostring(m_L, -2));
-                lua_pop(m_L, 1);
+            lua_pushnil(State());
+            while (lua_next(State(), -2)) {
+                if (lua_type(State(), -2) == LUA_TSTRING) keys.emplace_back(lua_tostring(State(), -2));
+                lua_pop(State(), 1);
             }
-            for (const auto& k : keys) { lua_pushnil(m_L); lua_setfield(m_L, -2, k.c_str()); }
-            lua_getref(m_L, fresh);                     // old, new
-            lua_pushnil(m_L);
-            while (lua_next(m_L, -2)) {                 // old, new, key, value
-                lua_pushvalue(m_L, -2);                 // old, new, key, value, key
-                lua_insert(m_L, -2);                    // old, new, key, key, value
-                lua_settable(m_L, -5);                  // old[key] = value
+            for (const auto& k : keys) { lua_pushnil(State()); lua_setfield(State(), -2, k.c_str()); }
+            lua_getref(State(), fresh);                     // old, new
+            lua_pushnil(State());
+            while (lua_next(State(), -2)) {                 // old, new, key, value
+                lua_pushvalue(State(), -2);                 // old, new, key, value, key
+                lua_insert(State(), -2);                    // old, new, key, key, value
+                lua_settable(State(), -5);                  // old[key] = value
             }
-            lua_pop(m_L, 2);
-            lua_unref(m_L, fresh);
+            lua_pop(State(), 2);
+            lua_unref(State(), fresh);
         }
         ++reloaded;
         LAPIS_INFO("[Luau] hot-reloaded '{}'", path);
@@ -854,15 +850,15 @@ int ScriptEngine::ReloadChangedScripts() {
 
 bool ScriptEngine::CallMethod(int instanceRef, const char* method, int nargs, EntityID entity) {
     // Stack on entry: nargs arguments. Calls instance:method(args...).
-    lua_getref(m_L, instanceRef);                 // args..., self
-    lua_getfield(m_L, -1, method);                // args..., self, fn
-    if (!lua_isfunction(m_L, -1)) { lua_pop(m_L, 2 + nargs); return true; }
-    lua_insert(m_L, -(nargs + 2));                // fn, args..., self
-    lua_insert(m_L, -(nargs + 1));                // fn, self, args...
-    if (lua_pcall(m_L, nargs + 1, 0, 0) != LUA_OK) {
+    lua_getref(State(), instanceRef);                 // args..., self
+    lua_getfield(State(), -1, method);                // args..., self, fn
+    if (!lua_isfunction(State(), -1)) { lua_pop(State(), 2 + nargs); return true; }
+    lua_insert(State(), -(nargs + 2));                // fn, args..., self
+    lua_insert(State(), -(nargs + 1));                // fn, self, args...
+    if (lua_pcall(State(), nargs + 1, 0, 0) != LUA_OK) {
         Entity e = m_Scene->GetEntity(entity);
-        ReportError(Format("{} ({}:{})", lua_tostring(m_L, -1), e ? e.GetName() : "?", method));
-        lua_pop(m_L, 1);
+        ReportError(Format("{} ({}:{})", lua_tostring(State(), -1), e ? e.GetName() : "?", method));
+        lua_pop(State(), 1);
         return false;
     }
     return true;
@@ -877,15 +873,15 @@ void ScriptEngine::StartEntity(EntityID id) {
     if (module < 0) { sc->Failed = true; return; }
 
     // instance = setmetatable({ Entity = e }, { __index = module })
-    lua_newtable(m_L);
-    PushEntity(m_L, id);
-    lua_setfield(m_L, -2, "Entity");
-    lua_newtable(m_L);
-    lua_getref(m_L, module);
-    lua_setfield(m_L, -2, "__index");
-    lua_setmetatable(m_L, -2);
-    sc->InstanceRef = lua_ref(m_L, -1);
-    lua_pop(m_L, 1);
+    lua_newtable(State());
+    PushEntity(State(), id);
+    lua_setfield(State(), -2, "Entity");
+    lua_newtable(State());
+    lua_getref(State(), module);
+    lua_setfield(State(), -2, "__index");
+    lua_setmetatable(State(), -2);
+    sc->InstanceRef = lua_ref(State(), -1);
+    lua_pop(State(), 1);
 
     if (!CallMethod(sc->InstanceRef, "OnStart", 0, id)) {
         // keep running OnUpdate anyway; errors are reported per call
@@ -902,7 +898,7 @@ void ScriptEngine::UpdateEntities(float dt) {
         if (!sc.Started) StartEntity(id);
         auto* live = m_Scene->GetRegistry().TryGet<LuauScriptComponent>(id); // StartEntity may reallocate
         if (!live || live->InstanceRef < 0 || live->Failed) return;
-        lua_pushnumber(m_L, dt);
+        lua_pushnumber(State(), dt);
         CallMethod(live->InstanceRef, "OnUpdate", 1, id);
     });
 }
@@ -910,7 +906,7 @@ void ScriptEngine::UpdateEntities(float dt) {
 void ScriptEngine::DispatchCollision(EntityID self, EntityID other) {
     auto* sc = m_Scene->GetRegistry().TryGet<LuauScriptComponent>(self);
     if (!sc || sc->InstanceRef < 0) return;
-    PushEntity(m_L, other);
+    PushEntity(State(), other);
     CallMethod(sc->InstanceRef, "OnCollision", 1, self);
 }
 
@@ -919,7 +915,7 @@ void ScriptEngine::DestroyEntity(EntityID id) {
     if (!sc || sc->InstanceRef < 0) return;
     const int ref = sc->InstanceRef;
     CallMethod(ref, "OnDestroy", 0, id);
-    lua_unref(m_L, ref);
+    lua_unref(State(), ref);
     if (auto* again = m_Scene->GetRegistry().TryGet<LuauScriptComponent>(id)) again->InstanceRef = -1;
 }
 

@@ -10,6 +10,8 @@
 
 #include "luacode.h"
 
+#include "Lapis/Core/Memory.h"
+
 #if defined(_WIN32)
     #ifndef WIN32_LEAN_AND_MEAN
         #define WIN32_LEAN_AND_MEAN
@@ -40,12 +42,11 @@ namespace {
         auto src = FileSystem::ReadText(script.string());
         if (!src) { r.Errors.push_back("cannot read script " + script.string()); return false; }
         size_t size = 0;
-        char* bytecode = luau_compile(src->data(), src->size(), nullptr, &size);
+        const MallocPtr<char> bytecode(luau_compile(src->data(), src->size(), nullptr, &size));
         // Luau encodes compile errors as a 0 version byte followed by the message.
-        const bool ok = bytecode && size > 0 && bytecode[0] != 0;
+        const bool ok = bytecode && size > 0 && bytecode.get()[0] != 0;
         if (!ok) r.Errors.push_back("script " + script.filename().string() + " does not compile: " +
-                                    (bytecode && size > 1 ? std::string(bytecode + 1, size - 1) : "?"));
-        std::free(bytecode);
+                                    (bytecode && size > 1 ? std::string(bytecode.get() + 1, size - 1) : "?"));
         return ok;
     }
 }

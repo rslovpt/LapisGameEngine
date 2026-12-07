@@ -1,6 +1,7 @@
 #pragma once
 // Small helpers shared by the Lapis executables (player, packager, diagnostics).
 
+#include "Lapis/Core/Memory.h"
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -150,12 +151,11 @@ inline std::string Narrow(const wchar_t* w) {
 #else
 inline std::string RunZenity(const std::string& args) {
     if (std::getenv("LAPIS_NO_SHELL_OPEN")) return {};
-    FILE* p = popen(("zenity " + args + " 2>/dev/null").c_str(), "r");
+    const Lapis::UniquePtr<FILE, &pclose> p(popen(("zenity " + args + " 2>/dev/null").c_str(), "r"));
     if (!p) return {};
     std::string out;
     char buf[512];
-    while (fgets(buf, sizeof(buf), p)) out += buf;
-    pclose(p);
+    while (fgets(buf, sizeof(buf), p.get())) out += buf;
     while (!out.empty() && (out.back() == '\n' || out.back() == '\r')) out.pop_back();
     return out;
 }

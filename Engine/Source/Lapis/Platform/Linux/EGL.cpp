@@ -1,22 +1,23 @@
 #include "Lapis/Platform/Linux/EGL.h"
 
-#include <dlfcn.h>
+#include "Lapis/Core/Memory.h"
 
 namespace Lapis::EGL {
 
 namespace {
-    Api   s_Api;
-    bool  s_Tried = false;
-    void* s_LibGL = nullptr;
+    Api           s_Api;
+    bool          s_Tried = false;
+    SharedLibrary s_EGL;     // libEGL / libGL stay loaded until exit, then close automatically
+    SharedLibrary s_LibGL;
 
-    template <typename T> void Sym(T& fn, const char* name) { fn = reinterpret_cast<T>(dlsym(s_Api.Lib, name)); }
+    template <typename T> void Sym(T& fn, const char* name) { fn = s_EGL.Get<T>(name); }
 }
 
 const Api* Load() {
     if (s_Tried) return s_Api.Lib ? &s_Api : nullptr;
     s_Tried = true;
-    s_Api.Lib = dlopen("libEGL.so.1", RTLD_NOW | RTLD_LOCAL);
-    if (!s_Api.Lib) return nullptr;
+    if (!s_EGL.Open("libEGL.so.1")) return nullptr;
+    s_Api.Lib = s_EGL.Native();
     Sym(s_Api.GetProcAddress, "eglGetProcAddress");
     Sym(s_Api.GetDisplay, "eglGetDisplay");
     Sym(s_Api.Initialize, "eglInitialize");
@@ -36,7 +37,7 @@ const Api* Load() {
         s_Api.GetPlatformDisplayEXT = reinterpret_cast<decltype(s_Api.GetPlatformDisplayEXT)>(
             s_Api.GetProcAddress("eglGetPlatformDisplayEXT"));
     if (!s_Api.GetProcAddress || !s_Api.Initialize || !s_Api.CreateContext || !s_Api.MakeCurrent) {
-        dlclose(s_Api.Lib);
+        s_EGL.Close();
         s_Api = {};
         return nullptr;
     }
@@ -46,8 +47,8 @@ const Api* Load() {
 void* GetGLProc(const char* name) {
     void* p = s_Api.GetProcAddress ? s_Api.GetProcAddress(name) : nullptr;
     if (!p) {
-        if (!s_LibGL) s_LibGL = dlopen("libGL.so.1", RTLD_NOW | RTLD_LOCAL);
-        if (s_LibGL) p = dlsym(s_LibGL, name);
+        if (!s_LibGL) s_LibGL.Open("libGL.so.1");
+        p = s_LibGL.Symbol(name);
     }
     return p;
 }

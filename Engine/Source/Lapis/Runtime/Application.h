@@ -76,11 +76,11 @@ public:
 protected:
     virtual bool OnInit() { return true; }          // window + renderer exist
     virtual void OnShutdown() {}
-    virtual void OnFixedUpdate(float dt) { LAPIS_UNUSED(dt); }
-    virtual void OnUpdate(float dt) { LAPIS_UNUSED(dt); }
+    virtual void OnFixedUpdate(float /*dt*/) {}
+    virtual void OnUpdate(float /*dt*/) {}
     virtual void OnRender() {}                      // after scene submission, before present
-    virtual void OnUI(UIContext& ui) { LAPIS_UNUSED(ui); } // 2D UI on top of the frame
-    virtual void OnEvent(Event& e) { LAPIS_UNUSED(e); }
+    virtual void OnUI(UIContext& /*ui*/) {} // 2D UI on top of the frame
+    virtual void OnEvent(Event& /*e*/) {}
     // A script called App.Quit(). Games quit; the editor stops play mode instead.
     virtual void OnScriptQuit() { Quit(); }
 

@@ -2,24 +2,17 @@
 
 #include <cstdlib>
 #include <filesystem>
+#include <utility>
 #include <vector>
 
 #include "Lapis/Assets/AssetManager.h"
 #include "Lapis/Core/Log.h"
+#include "Lapis/Core/Memory.h"
 #include "Lapis/Physics/PhysicsWorld.h"
 #include "Lapis/Platform/Input.h"
 #include "Lapis/Scene/Entity.h"
 #include "Lapis/Scene/Scene.h"
 #include "Lapis/Scripting/ScriptEngine.h"
-
-#if defined(_WIN32)
-    #ifndef WIN32_LEAN_AND_MEAN
-        #define WIN32_LEAN_AND_MEAN
-    #endif
-    #include <windows.h>
-#else
-    #include <dlfcn.h>
-#endif
 
 namespace Lapis::Python {
 
@@ -68,19 +61,11 @@ PyObject* g_Lapis = nullptr;      // dict of the `lapis` module (borrowed, lives
 Scene* g_Scene = nullptr;         // scene whose script is currently running
 
 // ---- library loading -------------------------------------------------------------------
-void* OpenLibrary(const std::string& path) {
-#if defined(_WIN32)
-    return (void*)LoadLibraryW(std::filesystem::path(path).wstring().c_str());
-#else
-    return dlopen(path.c_str(), RTLD_NOW | RTLD_GLOBAL);
-#endif
-}
-void* Symbol(void* lib, const char* name) {
-#if defined(_WIN32)
-    return reinterpret_cast<void*>(GetProcAddress((HMODULE)lib, name));
-#else
-    return dlsym(lib, name);
-#endif
+// The Python runtime cannot be unloaded safely once initialized, so the library
+// is kept for the whole process (a function-local static that is never destroyed).
+SharedLibrary& PythonLibrary() {
+    static SharedLibrary* lib = new SharedLibrary();   // intentionally never freed: see above
+    return *lib;
 }
 
 std::vector<std::string> Candidates() {
@@ -118,10 +103,27 @@ std::vector<std::string> Candidates() {
     return out;
 }
 
-template <typename F> bool Load(void* lib, F& fn, const char* name) {
-    fn = reinterpret_cast<F>(Symbol(lib, name));
+template <typename F> bool Load(const SharedLibrary& lib, F& fn, const char* name) {
+    fn = lib.Get<F>(name);
     return fn != nullptr;
 }
+
+// Owning reference to a Python object: Py_DecRef on destruction.
+class PyRef {
+public:
+    PyRef() = default;
+    explicit PyRef(PyObject* p) : m_P(p) {}   // takes ownership of a new reference
+    ~PyRef() { if (m_P) g_Py.DecRef(m_P); }
+    PyRef(PyRef&& o) noexcept : m_P(std::exchange(o.m_P, nullptr)) {}
+    PyRef& operator=(PyRef&& o) noexcept { if (this != &o) { if (m_P) g_Py.DecRef(m_P); m_P = std::exchange(o.m_P, nullptr); } return *this; }
+    PyRef(const PyRef&) = delete;
+    PyRef& operator=(const PyRef&) = delete;
+    PyObject* Get() const { return m_P; }
+    PyObject* Release() { return std::exchange(m_P, nullptr); }
+    explicit operator bool() const { return m_P != nullptr; }
+private:
+    PyObject* m_P = nullptr;
+};
 
 // ---- C functions exposed to Python (as lapis._xxx) --------------------------------------
 u64 Pack(EntityID id) { return (u64(id.Generation) << 32) | id.Index; }
@@ -130,7 +132,7 @@ EntityID Unpack(unsigned long long v) { EntityID id; id.Index = (u32)(v & 0xFFFF
 PyObject* None() { return g_Py.BuildValue(""); }
 
 Entity GetEntity(PyObject* args, int* extraOk = nullptr) {
-    LAPIS_UNUSED(extraOk);
+    (void)extraOk;
     unsigned long long raw = 0;
     if (!g_Scene || !g_Py.ParseTuple(args, "K", &raw)) return {};
     return g_Scene->GetEntity(Unpack(raw));
@@ -469,27 +471,26 @@ def _run(code):
 PyObject* LapisFunction(const char* name) { return g_Lapis ? g_Py.DictGetItemString(g_Lapis, name) : nullptr; }
 
 // Calls lapis.<helper>(args...) which returns (ok, value). Steals `args`.
-bool CallHelper(const char* helper, PyObject* args, PyObject** value, std::string* error) {
+bool CallHelper(const char* helper, PyObject* argsIn, PyObject** value, std::string* error) {
+    const PyRef args(argsIn);   // stolen: released on every path
     if (value) *value = nullptr;
-    PyObject* fn = LapisFunction(helper);
-    if (!fn || !args) { if (error) *error = std::string("internal: lapis.") + helper + " missing"; if (args) g_Py.DecRef(args); return false; }
-    PyObject* result = g_Py.CallObject(fn, args);
-    g_Py.DecRef(args);
+    PyObject* fn = LapisFunction(helper);   // borrowed
+    if (!fn || !args) { if (error) *error = std::string("internal: lapis.") + helper + " missing"; return false; }
+    const PyRef result(g_Py.CallObject(fn, args.Get()));
     if (!result) {
         if (g_Py.ErrOccurred()) g_Py.ErrPrint();
         if (error) *error = std::string("internal error calling lapis.") + helper;
         return false;
     }
     int ok = 0;
-    PyObject* v = nullptr;
-    if (!g_Py.ParseTuple(result, "iO", &ok, &v)) { g_Py.ErrClear(); g_Py.DecRef(result); if (error) *error = "bad helper result"; return false; }
+    PyObject* v = nullptr;   // borrowed from result
+    if (!g_Py.ParseTuple(result.Get(), "iO", &ok, &v)) { g_Py.ErrClear(); if (error) *error = "bad helper result"; return false; }
     if (ok) {
         if (value) { g_Py.IncRef(v); *value = v; }
     } else if (error) {
         const char* text = g_Py.UnicodeAsUTF8(v);
         *error = text ? text : "unknown Python error";
     }
-    g_Py.DecRef(result);
     return ok != 0;
 }
 
@@ -511,10 +512,10 @@ std::string SearchDescription() {
 bool Initialize() {
     if (g_Tried) return g_Available;
     g_Tried = true;
-    void* lib = nullptr;
+    SharedLibrary& lib = PythonLibrary();
     std::string libPath;
     for (const std::string& c : Candidates()) {
-        if ((lib = OpenLibrary(c))) { libPath = c; break; }
+        if (lib.Open(c, /*global*/ true)) { libPath = c; break; }
     }
     if (!lib) {
         g_Status = "Python not found (install 64-bit Python 3.8+ from python.org; searched: " + SearchDescription() + ")";
@@ -532,6 +533,7 @@ bool Initialize() {
               Load(lib, g_Py.DecRef, "Py_DecRef") && Load(lib, g_Py.ErrOccurred, "PyErr_Occurred") &&
               Load(lib, g_Py.ErrPrint, "PyErr_Print") && Load(lib, g_Py.ErrClear, "PyErr_Clear");
     if (!ok) {
+        lib.Close();
         g_Status = "Python library " + libPath + " is missing required functions (needs CPython 3.8+)";
         LAPIS_WARN("{}", g_Status);
         return false;
@@ -544,17 +546,16 @@ bool Initialize() {
     if (!g_Lapis) { g_Status = "Python started but the lapis module could not be created"; return false; }
     g_Py.DictSetItemString(g_Lapis, "__builtins__", g_Py.EvalGetBuiltins());
     for (PyMethodDef* m = g_Methods; m->Name; ++m) {
-        PyObject* fn = g_Py.CFunctionNewEx(m, nullptr, nullptr);
-        if (fn) { g_Py.DictSetItemString(g_Lapis, m->Name, fn); g_Py.DecRef(fn); }
+        const PyRef fn(g_Py.CFunctionNewEx(m, nullptr, nullptr));
+        if (fn) g_Py.DictSetItemString(g_Lapis, m->Name, fn.Get());
     }
-    PyObject* r = g_Py.RunStringFlags(Prelude, Py_file_input, g_Lapis, g_Lapis, nullptr);
+    const PyRef r(g_Py.RunStringFlags(Prelude, Py_file_input, g_Lapis, g_Lapis, nullptr));
     if (!r) {
         g_Py.ErrPrint();
         g_Status = "Python started but the lapis prelude failed (see log)";
         LAPIS_ERROR("{}", g_Status);
         return false;
     }
-    g_Py.DecRef(r);
 
     std::string version = g_Py.GetVersion();
     version = version.substr(0, version.find(' '));

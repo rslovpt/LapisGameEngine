@@ -31,6 +31,7 @@
 #include <d3dcompiler.h>
 #include <dxgi1_6.h>
 
+#include "Lapis/Core/Memory.h"
 #include "Lapis/Core/Log.h"
 #include "Lapis/Platform/Window.h"
 #include "Lapis/RHI/RHI.h"
@@ -86,8 +87,10 @@ using PFN_CreateDXGIFactory2 = HRESULT(WINAPI*)(UINT, REFIID, void**);
 using PFN_D3DCompile = HRESULT(WINAPI*)(LPCVOID, SIZE_T, LPCSTR, const D3D_SHADER_MACRO*, ID3DInclude*, LPCSTR, LPCSTR, UINT, UINT,
                                         ID3DBlob**, ID3DBlob**);
 
+// The DLLs stay loaded while the device lives (declared before every COM
+// member of D3D12Device, so they are unloaded last).
 struct Libraries {
-    HMODULE D3D12 = nullptr, DXGI = nullptr, Compiler = nullptr;
+    SharedLibrary D3D12, DXGI, Compiler;
     PFN_CreateDevice CreateDevice = nullptr;
     PFN_GetDebugInterface GetDebugInterface = nullptr;
     PFN_SerializeRootSignature SerializeRootSignature = nullptr;
@@ -95,17 +98,14 @@ struct Libraries {
     PFN_D3DCompile Compile = nullptr;
 
     bool Load(std::string& error) {
-        D3D12 = LoadLibraryW(L"d3d12.dll");
-        DXGI = LoadLibraryW(L"dxgi.dll");
-        Compiler = LoadLibraryW(L"d3dcompiler_47.dll");
-        if (!D3D12) { error = "d3d12.dll not found (Windows 10 or newer required)"; return false; }
-        if (!DXGI) { error = "dxgi.dll not found"; return false; }
-        if (!Compiler) { error = "d3dcompiler_47.dll not found (HLSL compiler)"; return false; }
-        CreateDevice = reinterpret_cast<PFN_CreateDevice>(reinterpret_cast<void*>(GetProcAddress(D3D12, "D3D12CreateDevice")));
-        GetDebugInterface = reinterpret_cast<PFN_GetDebugInterface>(reinterpret_cast<void*>(GetProcAddress(D3D12, "D3D12GetDebugInterface")));
-        SerializeRootSignature = reinterpret_cast<PFN_SerializeRootSignature>(reinterpret_cast<void*>(GetProcAddress(D3D12, "D3D12SerializeRootSignature")));
-        CreateFactory = reinterpret_cast<PFN_CreateDXGIFactory2>(reinterpret_cast<void*>(GetProcAddress(DXGI, "CreateDXGIFactory2")));
-        Compile = reinterpret_cast<PFN_D3DCompile>(reinterpret_cast<void*>(GetProcAddress(Compiler, "D3DCompile")));
+        if (!D3D12.Open("d3d12.dll")) { error = "d3d12.dll not found (Windows 10 or newer required)"; return false; }
+        if (!DXGI.Open("dxgi.dll")) { error = "dxgi.dll not found"; return false; }
+        if (!Compiler.Open("d3dcompiler_47.dll")) { error = "d3dcompiler_47.dll not found (HLSL compiler)"; return false; }
+        CreateDevice = D3D12.Get<PFN_CreateDevice>("D3D12CreateDevice");
+        GetDebugInterface = D3D12.Get<PFN_GetDebugInterface>("D3D12GetDebugInterface");
+        SerializeRootSignature = D3D12.Get<PFN_SerializeRootSignature>("D3D12SerializeRootSignature");
+        CreateFactory = DXGI.Get<PFN_CreateDXGIFactory2>("CreateDXGIFactory2");
+        Compile = Compiler.Get<PFN_D3DCompile>("D3DCompile");
         if (!CreateDevice || !SerializeRootSignature || !CreateFactory || !Compile) { error = "DirectX 12 entry points missing"; return false; }
         return true;
     }
@@ -119,6 +119,8 @@ DXFormats ToDX(Format f) {
         case Format::RGBA8_SRGB: return {DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB};
         case Format::R8: return {DXGI_FORMAT_R8_UNORM, DXGI_FORMAT_R8_UNORM, DXGI_FORMAT_R8_UNORM};
         case Format::RGBA16F: return {DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R16G16B16A16_FLOAT};
+        case Format::RG11B10F: return {DXGI_FORMAT_R11G11B10_FLOAT, DXGI_FORMAT_R11G11B10_FLOAT, DXGI_FORMAT_R11G11B10_FLOAT};
+        case Format::D16: return {DXGI_FORMAT_R16_TYPELESS, DXGI_FORMAT_R16_UNORM, DXGI_FORMAT_D16_UNORM};
         case Format::R32F: return {DXGI_FORMAT_R32_FLOAT, DXGI_FORMAT_R32_FLOAT, DXGI_FORMAT_R32_FLOAT};
         case Format::D24: return {DXGI_FORMAT_R24G8_TYPELESS, DXGI_FORMAT_R24_UNORM_X8_TYPELESS, DXGI_FORMAT_D24_UNORM_S8_UINT};
         case Format::D32F: return {DXGI_FORMAT_R32_TYPELESS, DXGI_FORMAT_R32_FLOAT, DXGI_FORMAT_D32_FLOAT};
@@ -287,7 +289,7 @@ public:
         m_Info.MaxSamples = 1;
         for (u32 s : {8u, 4u, 2u}) {
             bool ok = true;
-            for (DXGI_FORMAT f : {DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_D24_UNORM_S8_UINT}) {
+            for (DXGI_FORMAT f : {DXGI_FORMAT_R11G11B10_FLOAT, DXGI_FORMAT_D24_UNORM_S8_UINT}) {
                 D3D12_FEATURE_DATA_MULTISAMPLE_QUALITY_LEVELS q{};
                 q.Format = f;
                 q.SampleCount = s;
@@ -301,7 +303,7 @@ public:
         qd.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
         if (FAILED(m_Device->CreateCommandQueue(&qd, __uuidof(ID3D12CommandQueue), m_Queue.PutVoid()))) { if (error) *error = "CreateCommandQueue failed"; return false; }
         if (FAILED(m_Device->CreateFence(0, D3D12_FENCE_FLAG_NONE, __uuidof(ID3D12Fence), m_Fence.PutVoid()))) { if (error) *error = "CreateFence failed"; return false; }
-        m_FenceEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        m_FenceEvent.reset(CreateEventW(nullptr, FALSE, FALSE, nullptr));
         for (u32 i = 0; i < FramesInFlight; ++i)
             if (FAILED(m_Device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, __uuidof(ID3D12CommandAllocator), m_Frames[i].Allocator.PutVoid()))) {
                 if (error) *error = "CreateCommandAllocator failed";
@@ -380,7 +382,7 @@ public:
         m_Buffers = {};
         m_Backbuffers[0].Reset(); m_Backbuffers[1].Reset(); m_Backbuffers[2].Reset();
         m_SwapChain.Reset();
-        if (m_FenceEvent) { CloseHandle(m_FenceEvent); m_FenceEvent = nullptr; }
+        m_FenceEvent.reset();
         m_Device.Reset();
     }
 
@@ -505,7 +507,8 @@ public:
         if (!cs) return {};
 
         std::vector<D3D12_INPUT_ELEMENT_DESC> elements;
-        static const DXGI_FORMAT attribFormats[] = {DXGI_FORMAT_R32_FLOAT, DXGI_FORMAT_R32G32_FLOAT, DXGI_FORMAT_R32G32B32_FLOAT, DXGI_FORMAT_R32G32B32A32_FLOAT};
+        static const DXGI_FORMAT attribFormats[] = {DXGI_FORMAT_R32_FLOAT, DXGI_FORMAT_R32G32_FLOAT, DXGI_FORMAT_R32G32B32_FLOAT,
+                                                    DXGI_FORMAT_R32G32B32A32_FLOAT, DXGI_FORMAT_R8G8B8A8_UNORM};
         for (const VertexAttribute& a : desc.Attributes) {
             D3D12_INPUT_ELEMENT_DESC e{};
             e.SemanticName = "ATTRIB";
@@ -940,8 +943,8 @@ private:
 
     void WaitForFence(UINT64 value) {
         if (value == 0 || m_Fence->GetCompletedValue() >= value) return;
-        m_Fence->SetEventOnCompletion(value, m_FenceEvent);
-        WaitForSingleObject(m_FenceEvent, 10000);
+        m_Fence->SetEventOnCompletion(value, m_FenceEvent.get());
+        WaitForSingleObject(m_FenceEvent.get(), 10000);
     }
 
     void WaitIdle() {
@@ -1247,7 +1250,8 @@ private:
     u32 m_DebugMessagesLogged = 0;
     Com<ID3D12CommandQueue> m_Queue;
     Com<ID3D12Fence> m_Fence;
-    HANDLE m_FenceEvent = nullptr;
+    struct HandleCloser { void operator()(HANDLE h) const noexcept { if (h) CloseHandle(h); } };
+    std::unique_ptr<void, HandleCloser> m_FenceEvent;   // Win32 event, closed automatically
     UINT64 m_FenceCounter = 0;
     Com<ID3D12GraphicsCommandList> m_List;
     Com<ID3D12CommandAllocator> m_ImmAllocator;

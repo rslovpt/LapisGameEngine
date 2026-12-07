@@ -52,7 +52,9 @@ enum class Format : u8 {
     RGBA8_SRGB,   // UNORM, sRGB -> linear when sampled
     R8,
     RGBA16F,
+    RG11B10F,     // packed HDR color (no alpha): half the memory of RGBA16F
     R32F,
+    D16,          // 16-bit depth (shadow maps)
     D24,          // depth 24 (D24S8 on D3D)
     D32F,
 };
@@ -105,7 +107,10 @@ struct BufferView {
     u32 Stride = 0;           // vertex buffers
 };
 
-enum class AttribFormat : u8 { Float1, Float2, Float3, Float4 };
+enum class AttribFormat : u8 {
+    Float1, Float2, Float3, Float4,
+    UNorm8x4,   // 4 bytes -> vec4 in 0..1 (colors)
+};
 struct VertexAttribute {
     u8 Location = 0;          // GLSL location / HLSL semantic index (ATTRIB<n>)
     u8 Slot = 0;              // vertex buffer slot (0 = per vertex, 1 = per instance)

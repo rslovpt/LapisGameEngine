@@ -130,10 +130,9 @@ bool EditorApp::OnInit() {
     m_Code.Validate = [](const std::string& path, const std::string& source) -> std::string {
         if (FileSystem::ExtensionOf(path) != ".luau") return {};
         size_t size = 0;
-        char* bc = luau_compile(source.data(), source.size(), nullptr, &size);
+        const MallocPtr<char> bc(luau_compile(source.data(), source.size(), nullptr, &size));
         std::string err;
-        if (bc && size > 0 && bc[0] == 0) err = std::string(bc + 1, size - 1);
-        std::free(bc);
+        if (bc && size > 0 && bc.get()[0] == 0) err = std::string(bc.get() + 1, size - 1);
         if (!err.empty() && err[0] == ':') err = err.substr(1);
         return err;
     };

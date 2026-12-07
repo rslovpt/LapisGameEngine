@@ -42,12 +42,13 @@ API ResolveAPIChoice(const std::string& choice) {
     return api;
 }
 
-bool IsDepthFormat(Format f) { return f == Format::D24 || f == Format::D32F; }
+bool IsDepthFormat(Format f) { return f == Format::D16 || f == Format::D24 || f == Format::D32F; }
 
 u32 BytesPerPixel(Format f) {
     switch (f) {
         case Format::R8: return 1;
         case Format::RGBA16F: return 8;
+        case Format::D16: return 2;
         case Format::None: return 0;
         default: return 4;
     }

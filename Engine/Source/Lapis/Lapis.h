@@ -3,6 +3,7 @@
 
 #include "Lapis/Core/Assert.h"
 #include "Lapis/Core/Base.h"
+#include "Lapis/Core/Memory.h"
 #include "Lapis/Core/Event.h"
 #include "Lapis/Core/FileSystem.h"
 #include "Lapis/Core/JobSystem.h"

@@ -9,12 +9,21 @@
 
 namespace Lapis {
 
+// 0..1 RGBA -> 4 bytes (R in the lowest byte, matching an RGBA8 vertex attribute).
+inline u32 PackColor(const Vec4& c) {
+    auto b = [](float v) { return (u32)(Clamp(v, 0.0f, 1.0f) * 255.0f + 0.5f); };
+    return b(c.x) | (b(c.y) << 8) | (b(c.z) << 16) | (b(c.w) << 24);
+}
+
+// 36 bytes. The color is packed (RGBA8) instead of 4 floats: 25% less vertex
+// memory on the GPU and in every upload.
 struct Vertex {
     Vec3 Position;
     Vec3 Normal;
     Vec2 UV;
-    Vec4 Color{1.0f};   // vertex color (sRGB, multiplies the material; imported models bake material colors here)
+    u32  Color = 0xFFFFFFFFu;   // sRGB RGBA8, multiplies the material (imported models bake material colors here)
 };
+static_assert(sizeof(Vertex) == 36, "Vertex layout must stay packed");
 
 // CPU-side mesh data. Kept separate from Mesh so loaders and generators can
 // be unit-tested without a GPU.

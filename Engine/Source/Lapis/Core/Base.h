@@ -31,9 +31,6 @@
     #define LAPIS_DEBUG_BREAK() ((void)0)
 #endif
 
-#define LAPIS_BIT(x) (1u << (x))
-#define LAPIS_UNUSED(x) ((void)(x))
-
 namespace Lapis {
 
 using u8  = std::uint8_t;
@@ -46,6 +43,8 @@ using i32 = std::int32_t;
 using i64 = std::int64_t;
 using f32 = float;
 using f64 = double;
+
+constexpr u32 Bit(u32 x) { return 1u << x; }
 
 // Ownership aliases: Scope = unique ownership, Ref = shared ownership.
 template <typename T> using Scope = std::unique_ptr<T>;

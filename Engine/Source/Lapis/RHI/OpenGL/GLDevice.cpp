@@ -29,6 +29,8 @@ GLFormat ToGL(Format f) {
         case Format::RGBA8_SRGB: return {GL_SRGB8_ALPHA8, GL_RGBA, GL_UNSIGNED_BYTE};
         case Format::R8: return {GL_R8, GL_RED, GL_UNSIGNED_BYTE};
         case Format::RGBA16F: return {GL_RGBA16F, GL_RGBA, GL_HALF_FLOAT};
+        case Format::RG11B10F: return {GL_R11F_G11F_B10F, GL_RGB, GL_FLOAT};
+        case Format::D16: return {GL_DEPTH_COMPONENT16, GL_DEPTH_COMPONENT, GL_FLOAT};
         case Format::R32F: return {GL_R32F, GL_RED, GL_FLOAT};
         case Format::D24: return {GL_DEPTH_COMPONENT24, GL_DEPTH_COMPONENT, GL_FLOAT};
         case Format::D32F: return {GL_DEPTH_COMPONENT32F, GL_DEPTH_COMPONENT, GL_FLOAT};
@@ -262,10 +264,10 @@ public:
 
         glGenVertexArrays(1, &p.VAO);
         glBindVertexArray(p.VAO);
-        static const GLint counts[] = {1, 2, 3, 4};
         for (const VertexAttribute& a : desc.Attributes) {
             glEnableVertexAttribArray(a.Location);
-            glVertexAttribFormat(a.Location, counts[(int)a.Fmt], GL_FLOAT, GL_FALSE, a.Offset);
+            if (a.Fmt == AttribFormat::UNorm8x4) glVertexAttribFormat(a.Location, 4, GL_UNSIGNED_BYTE, GL_TRUE, a.Offset);
+            else glVertexAttribFormat(a.Location, (GLint)a.Fmt + 1, GL_FLOAT, GL_FALSE, a.Offset);
             glVertexAttribBinding(a.Location, a.Slot);
         }
         glVertexBindingDivisor(1, desc.Slot1PerInstance ? 1 : 0);

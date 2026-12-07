@@ -36,7 +36,7 @@ public:
     virtual bool IsVSync() const = 0;
 
     // Borderless fullscreen on the current monitor.
-    virtual void SetFullscreen(bool fullscreen) { LAPIS_UNUSED(fullscreen); }
+    virtual void SetFullscreen(bool /*fullscreen*/) {}
     virtual bool IsFullscreen() const { return false; }
 
     // Hides the cursor and confines it to the window (FPS-style mouse look).

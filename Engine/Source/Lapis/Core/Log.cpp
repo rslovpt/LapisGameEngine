@@ -1,4 +1,5 @@
 #include "Lapis/Core/Log.h"
+#include "Lapis/Core/Memory.h"
 #include "Lapis/Core/Base.h"
 
 #include <chrono>
@@ -23,7 +24,7 @@ namespace Lapis {
 namespace {
     LogLevel   s_Level = LogLevel::Trace;
     std::mutex s_Mutex;
-    FILE*       s_File = nullptr;
+    UniqueFile  s_File;     // closed automatically at exit
     std::vector<std::pair<int, Log::Listener>> s_Listeners;
     int         s_NextListener = 1;
     std::string s_FilePath;
@@ -68,18 +69,18 @@ void Log::SetLevel(LogLevel level) { s_Level = level; }
 
 bool Log::OpenFile(const std::string& path) {
     std::lock_guard<std::mutex> lock(s_Mutex);
-    if (s_File) { std::fclose(s_File); s_File = nullptr; }
+    s_File.reset();
     std::error_code ec;
     const std::filesystem::path p(path);
     if (p.has_parent_path()) std::filesystem::create_directories(p.parent_path(), ec);
-    s_File = std::fopen(path.c_str(), "w");
+    s_File = ::Lapis::OpenFile(path, "w");
     s_FilePath = s_File ? path : std::string();
     return s_File != nullptr;
 }
 
 void Log::CloseFile() {
     std::lock_guard<std::mutex> lock(s_Mutex);
-    if (s_File) { std::fclose(s_File); s_File = nullptr; }
+    s_File.reset();
 }
 
 const std::string& Log::GetFilePath() { return s_FilePath; }
@@ -114,8 +115,8 @@ void Log::Write(LogLevel level, const std::string& message) {
     std::lock_guard<std::mutex> lock(s_Mutex);
     for (auto& l : s_Listeners) l.second(level, message);
     if (s_File) {
-        std::fprintf(s_File, "[%s] [%s] %s\n", timeBuf, LevelName(level), message.c_str());
-        std::fflush(s_File);
+        std::fprintf(s_File.get(), "[%s] [%s] %s\n", timeBuf, LevelName(level), message.c_str());
+        std::fflush(s_File.get());
     }
     FILE* stream = level >= LogLevel::Error ? stderr : stdout;
 

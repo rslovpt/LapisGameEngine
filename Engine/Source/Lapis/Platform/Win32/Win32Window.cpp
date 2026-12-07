@@ -1,4 +1,5 @@
 // Win32 window + WGL OpenGL 4.x core-profile context.
+#include "Lapis/Core/Memory.h"
 #include "Lapis/Platform/Window.h"
 #include "Lapis/Platform/Input.h"
 #include "Lapis/Renderer/GL.h"
@@ -51,7 +52,7 @@ namespace {
     PFNWGLSWAPINTERVALEXTPROC         wglSwapIntervalEXT         = nullptr;
 
     const wchar_t* kWindowClass = L"LapisEngineWindow";
-    HMODULE        s_OpenGL32   = nullptr;
+    SharedLibrary  s_OpenGL32;   // GL 1.1 entry points; closed automatically at exit
 
     std::wstring Widen(const std::string& s) {
         if (s.empty()) return {};
@@ -67,8 +68,8 @@ namespace {
         void* p = reinterpret_cast<void*>(wglGetProcAddress(name));
         const auto v = reinterpret_cast<intptr_t>(p);
         if (v == 0 || v == 1 || v == 2 || v == 3 || v == -1) {
-            if (!s_OpenGL32) s_OpenGL32 = LoadLibraryW(L"opengl32.dll");
-            p = s_OpenGL32 ? reinterpret_cast<void*>(GetProcAddress(s_OpenGL32, name)) : nullptr;
+            if (!s_OpenGL32) s_OpenGL32.Open("opengl32.dll");
+            p = s_OpenGL32.Symbol(name);
         }
         return p;
     }
@@ -82,11 +83,15 @@ namespace {
         wc.hInstance = instance;
         wc.lpszClassName = L"LapisDummyWGL";
         RegisterClassW(&wc);
+        // Every step is undone on every return path (RAII guards, reverse order).
+        const auto unregister = OnScopeExit([&] { UnregisterClassW(wc.lpszClassName, instance); });
 
         HWND dummy = CreateWindowExW(0, wc.lpszClassName, L"", WS_OVERLAPPEDWINDOW, 0, 0, 1, 1,
                                      nullptr, nullptr, instance, nullptr);
         if (!dummy) return false;
+        const auto destroyWindow = OnScopeExit([&] { DestroyWindow(dummy); });
         HDC dc = GetDC(dummy);
+        const auto releaseDC = OnScopeExit([&] { ReleaseDC(dummy, dc); });
 
         PIXELFORMATDESCRIPTOR pfd{};
         pfd.nSize = sizeof(pfd);
@@ -100,6 +105,7 @@ namespace {
         SetPixelFormat(dc, fmt, &pfd);
 
         HGLRC rc = wglCreateContext(dc);
+        const auto deleteRC = OnScopeExit([&] { wglMakeCurrent(nullptr, nullptr); if (rc) wglDeleteContext(rc); });
         bool ok = rc && wglMakeCurrent(dc, rc);
         if (ok) {
             wglChoosePixelFormatARB    = reinterpret_cast<PFNWGLCHOOSEPIXELFORMATARBPROC>(wglGetProcAddress("wglChoosePixelFormatARB"));
@@ -107,11 +113,6 @@ namespace {
             wglSwapIntervalEXT         = reinterpret_cast<PFNWGLSWAPINTERVALEXTPROC>(wglGetProcAddress("wglSwapIntervalEXT"));
             ok = wglChoosePixelFormatARB && wglCreateContextAttribsARB;
         }
-        wglMakeCurrent(nullptr, nullptr);
-        if (rc) wglDeleteContext(rc);
-        ReleaseDC(dummy, dc);
-        DestroyWindow(dummy);
-        UnregisterClassW(wc.lpszClassName, instance);
         return ok;
     }
 

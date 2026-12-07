@@ -18,7 +18,7 @@ public:
     virtual ~ScriptableEntity() = default;
 
     virtual void OnCreate() {}
-    virtual void OnUpdate(float dt) { LAPIS_UNUSED(dt); }
+    virtual void OnUpdate(float /*dt*/) {}
     virtual void OnDestroy() {}
 
     Entity Self;

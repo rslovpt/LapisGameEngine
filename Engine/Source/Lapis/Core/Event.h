@@ -19,11 +19,6 @@ enum class EventType {
     MouseButtonPressed, MouseButtonReleased, MouseMoved, MouseScrolled
 };
 
-#define LAPIS_EVENT_TYPE(type)                                                   \
-    static EventType StaticType() { return EventType::type; }                    \
-    EventType GetType() const override { return StaticType(); }                  \
-    const char* GetName() const override { return #type; }
-
 class Event {
 public:
     virtual ~Event() = default;
@@ -34,74 +29,90 @@ public:
     bool Handled = false;
 };
 
-class WindowCloseEvent : public Event {
+constexpr const char* EventTypeName(EventType t) {
+    switch (t) {
+        case EventType::WindowClose: return "WindowClose";
+        case EventType::WindowResize: return "WindowResize";
+        case EventType::WindowFocus: return "WindowFocus";
+        case EventType::KeyPressed: return "KeyPressed";
+        case EventType::KeyReleased: return "KeyReleased";
+        case EventType::KeyTyped: return "KeyTyped";
+        case EventType::MouseButtonPressed: return "MouseButtonPressed";
+        case EventType::MouseButtonReleased: return "MouseButtonReleased";
+        case EventType::MouseMoved: return "MouseMoved";
+        case EventType::MouseScrolled: return "MouseScrolled";
+        case EventType::None: break;
+    }
+    return "None";
+}
+
+// Base for concrete events: provides the type id and name (no macros).
+template <EventType Type>
+class EventOf : public Event {
 public:
-    LAPIS_EVENT_TYPE(WindowClose)
+    static constexpr EventType StaticType() { return Type; }
+    EventType GetType() const override { return Type; }
+    const char* GetName() const override { return EventTypeName(Type); }
 };
 
-class WindowResizeEvent : public Event {
+class WindowCloseEvent : public EventOf<EventType::WindowClose> {
+public:
+};
+
+class WindowResizeEvent : public EventOf<EventType::WindowResize> {
 public:
     WindowResizeEvent(u32 width, u32 height) : Width(width), Height(height) {}
     std::string ToString() const override { return Format("WindowResize {}x{}", Width, Height); }
-    LAPIS_EVENT_TYPE(WindowResize)
     u32 Width, Height;
 };
 
-class WindowFocusEvent : public Event {
+class WindowFocusEvent : public EventOf<EventType::WindowFocus> {
 public:
     explicit WindowFocusEvent(bool focused) : Focused(focused) {}
-    LAPIS_EVENT_TYPE(WindowFocus)
     bool Focused;
 };
 
-class KeyPressedEvent : public Event {
+class KeyPressedEvent : public EventOf<EventType::KeyPressed> {
 public:
     KeyPressedEvent(int key, bool repeat) : Key(key), Repeat(repeat) {}
     std::string ToString() const override { return Format("KeyPressed {} (repeat={})", Key, Repeat); }
-    LAPIS_EVENT_TYPE(KeyPressed)
     int  Key;
     bool Repeat;
 };
 
-class KeyReleasedEvent : public Event {
+class KeyReleasedEvent : public EventOf<EventType::KeyReleased> {
 public:
     explicit KeyReleasedEvent(int key) : Key(key) {}
-    LAPIS_EVENT_TYPE(KeyReleased)
     int Key;
 };
 
-class KeyTypedEvent : public Event {
+class KeyTypedEvent : public EventOf<EventType::KeyTyped> {
 public:
     explicit KeyTypedEvent(u32 codepoint) : Codepoint(codepoint) {}
-    LAPIS_EVENT_TYPE(KeyTyped)
     u32 Codepoint;
 };
 
-class MouseButtonPressedEvent : public Event {
+class MouseButtonPressedEvent : public EventOf<EventType::MouseButtonPressed> {
 public:
     explicit MouseButtonPressedEvent(int button) : Button(button) {}
-    LAPIS_EVENT_TYPE(MouseButtonPressed)
     int Button;
 };
 
-class MouseButtonReleasedEvent : public Event {
+class MouseButtonReleasedEvent : public EventOf<EventType::MouseButtonReleased> {
 public:
     explicit MouseButtonReleasedEvent(int button) : Button(button) {}
-    LAPIS_EVENT_TYPE(MouseButtonReleased)
     int Button;
 };
 
-class MouseMovedEvent : public Event {
+class MouseMovedEvent : public EventOf<EventType::MouseMoved> {
 public:
     MouseMovedEvent(float x, float y) : X(x), Y(y) {}
-    LAPIS_EVENT_TYPE(MouseMoved)
     float X, Y;
 };
 
-class MouseScrolledEvent : public Event {
+class MouseScrolledEvent : public EventOf<EventType::MouseScrolled> {
 public:
     MouseScrolledEvent(float dx, float dy) : DeltaX(dx), DeltaY(dy) {}
-    LAPIS_EVENT_TYPE(MouseScrolled)
     float DeltaX, DeltaY;
 };
 
