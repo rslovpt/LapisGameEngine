@@ -14,6 +14,13 @@
 #include "Lapis/Scene/Scene.h"
 #include "Lapis/Scripting/ScriptEngine.h"
 
+#if defined(_WIN32)
+    #ifndef WIN32_LEAN_AND_MEAN
+        #define WIN32_LEAN_AND_MEAN
+    #endif
+    #include <windows.h>   // MAX_PATH, environment lookups for the Python search
+#endif
+
 namespace Lapis::Python {
 
 namespace {
