@@ -27,11 +27,15 @@ bool Exists(const std::string& path) {
 }
 
 std::optional<std::string> ReadText(const std::string& path) {
-    std::ifstream file(path, std::ios::in | std::ios::binary);
+    // One allocation of the exact size, one read.
+    std::ifstream file(path, std::ios::in | std::ios::binary | std::ios::ate);
     if (!file) return std::nullopt;
-    std::ostringstream ss;
-    ss << file.rdbuf();
-    return ss.str();
+    const std::streamsize size = file.tellg();
+    if (size < 0) return std::nullopt;
+    std::string text(static_cast<size_t>(size), '\0');
+    file.seekg(0, std::ios::beg);
+    if (size > 0 && !file.read(text.data(), size)) return std::nullopt;
+    return text;
 }
 
 std::optional<std::vector<u8>> ReadBinary(const std::string& path) {

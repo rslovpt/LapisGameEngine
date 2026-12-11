@@ -1,5 +1,9 @@
 #include "Lapis/RHI/RHI.h"
 
+#include <algorithm>
+#include <mutex>
+#include <vector>
+
 #include "Lapis/Core/Log.h"
 #include "Lapis/Platform/Window.h"
 
@@ -40,6 +44,30 @@ API ResolveAPIChoice(const std::string& choice) {
     API api = DefaultAPI();
     if (!choice.empty() && choice != "Auto" && choice != "auto") APIFromName(choice, api);
     return api;
+}
+
+namespace {
+    // Live devices (at most a couple: one normally, two briefly during an API fallback).
+    std::mutex& DeviceMutex() { static std::mutex m; return m; }
+    std::vector<const Device*>& LiveDevices() { static std::vector<const Device*> v; return v; }
+}
+
+Device::Device() {
+    std::lock_guard<std::mutex> lock(DeviceMutex());
+    LiveDevices().push_back(this);
+}
+
+Device::~Device() {
+    std::lock_guard<std::mutex> lock(DeviceMutex());
+    auto& v = LiveDevices();
+    v.erase(std::remove(v.begin(), v.end(), this), v.end());
+}
+
+bool Device::IsAlive(const Device* device) {
+    if (!device) return false;
+    std::lock_guard<std::mutex> lock(DeviceMutex());
+    const auto& v = LiveDevices();
+    return std::find(v.begin(), v.end(), device) != v.end();
 }
 
 bool IsDepthFormat(Format f) { return f == Format::D16 || f == Format::D24 || f == Format::D32F; }

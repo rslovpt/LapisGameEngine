@@ -39,7 +39,6 @@ struct MeshData {
 class Mesh : NonCopyable {
 public:
     explicit Mesh(const MeshData& data, const std::string& name = "Mesh");
-    ~Mesh();
 
     // Binds the vertex (slot 0) and index buffers on the device.
     void Bind(RHI::Device& device) const;
@@ -49,7 +48,7 @@ public:
     const std::string& GetName() const { return m_Name; }
 
 private:
-    RHI::BufferHandle m_VertexBuffer, m_IndexBuffer;
+    RHI::OwnedBuffer m_VertexBuffer, m_IndexBuffer;   // released automatically (RAII)
     u32  m_IndexCount = 0;
     AABB m_Bounds;
     std::string m_Name;

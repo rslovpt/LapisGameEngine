@@ -34,6 +34,8 @@ public:
                                     const Vec2& tiling, bool unlit, bool castShadows, float alpha = 1.0f);
 
     void Clear() { m_Meshes.clear(); m_Textures.clear(); m_Materials.clear(); }
+    // Forgets a cached mesh / texture so the next Get reloads it (file changed on disk).
+    void Evict(const std::string& name) { m_Meshes.erase(name); m_Textures.erase(name); }
     size_t MeshCount() const { return m_Meshes.size(); }
     size_t TextureCount() const { return m_Textures.size(); }
 

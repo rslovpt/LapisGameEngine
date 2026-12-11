@@ -173,7 +173,7 @@ int Application::Run() {
             if (m_Spec.ShowStatsInTitle) {
                 const RenderStats& s = m_Renderer.GetStats();
                 m_Window->SetTitle(Format("{}  |  {} FPS  |  {} draws  {} tris  |  {} entities", m_Spec.Window.Title,
-                                          (int)(m_Time.FPS + 0.5f), s.DrawCalls, s.Triangles,
+                                          std::lround(m_Time.FPS), s.DrawCalls, s.Triangles,
                                           m_Scene ? m_Scene->EntityCount() : 0));
             }
         }
@@ -243,22 +243,19 @@ void Application::Frame(float dt) {
     phase.Reset();
     m_Device->BeginFrame(m_Window->GetWidth(), m_Window->GetHeight());
     // Scene output rectangle (the editor docks the viewport between panels).
-    float aspect = m_Window->GetAspect();
-    {
-        const float s = GetUIScale();
-        const Vec4 vp = GetSceneViewport();
-        const i32 x = (i32)std::lround(vp.x * s), y = (i32)std::lround(vp.y * s);
-        const u32 w = (u32)std::max(1L, std::lround(vp.z * s)), h = (u32)std::max(1L, std::lround(vp.w * s));
-        const bool full = x == 0 && y == 0 && w == m_Window->GetWidth() && h == m_Window->GetHeight();
-        m_Renderer.SetOutputRect(x, y, w, h);
-        aspect = (float)w / (float)h;
-        if (!full) {   // the area around the viewport is covered by UI; clear it anyway
-            RHI::ClearValues clear;
-            clear.Color = true;
-            clear.Rgba[0] = clear.Rgba[1] = clear.Rgba[2] = 0.12f;
-            m_Device->BeginPass({}, clear);
-            m_Device->EndPass();
-        }
+    const float uiScale = GetUIScale();
+    const Vec4 vp = GetSceneViewport();
+    const i32 outX = (i32)std::lround(vp.x * uiScale), outY = (i32)std::lround(vp.y * uiScale);
+    const u32 outW = (u32)std::max(1L, std::lround(vp.z * uiScale)), outH = (u32)std::max(1L, std::lround(vp.w * uiScale));
+    m_Renderer.SetOutputRect(outX, outY, outW, outH);
+    const float aspect = (float)outW / (float)outH;
+    if (outX != 0 || outY != 0 || outW != m_Window->GetWidth() || outH != m_Window->GetHeight()) {
+        // The area around the viewport is covered by UI; clear it anyway.
+        RHI::ClearValues clear;
+        clear.Color = true;
+        clear.Rgba[0] = clear.Rgba[1] = clear.Rgba[2] = 0.12f;
+        m_Device->BeginPass({}, clear);
+        m_Device->EndPass();
     }
     if (m_Scene) {
         m_Scene->OnRender(m_Renderer, aspect, GetCameraOverride(), m_Accumulator / m_Spec.FixedTimestep);

@@ -87,10 +87,10 @@ using PFN_CreateDXGIFactory2 = HRESULT(WINAPI*)(UINT, REFIID, void**);
 using PFN_D3DCompile = HRESULT(WINAPI*)(LPCVOID, SIZE_T, LPCSTR, const D3D_SHADER_MACRO*, ID3DInclude*, LPCSTR, LPCSTR, UINT, UINT,
                                         ID3DBlob**, ID3DBlob**);
 
-// The DLLs stay loaded while the device lives (declared before every COM
-// member of D3D12Device, so they are unloaded last).
+// Entry points of the DirectX DLLs. The DLLs are loaded once and never
+// unloaded (see NoDestructor): the runtime and the driver keep threads that
+// can outlive the device.
 struct Libraries {
-    SharedLibrary D3D12, DXGI, Compiler;
     PFN_CreateDevice CreateDevice = nullptr;
     PFN_GetDebugInterface GetDebugInterface = nullptr;
     PFN_SerializeRootSignature SerializeRootSignature = nullptr;
@@ -98,14 +98,15 @@ struct Libraries {
     PFN_D3DCompile Compile = nullptr;
 
     bool Load(std::string& error) {
-        if (!D3D12.Open("d3d12.dll")) { error = "d3d12.dll not found (Windows 10 or newer required)"; return false; }
-        if (!DXGI.Open("dxgi.dll")) { error = "dxgi.dll not found"; return false; }
-        if (!Compiler.Open("d3dcompiler_47.dll")) { error = "d3dcompiler_47.dll not found (HLSL compiler)"; return false; }
-        CreateDevice = D3D12.Get<PFN_CreateDevice>("D3D12CreateDevice");
-        GetDebugInterface = D3D12.Get<PFN_GetDebugInterface>("D3D12GetDebugInterface");
-        SerializeRootSignature = D3D12.Get<PFN_SerializeRootSignature>("D3D12SerializeRootSignature");
-        CreateFactory = DXGI.Get<PFN_CreateDXGIFactory2>("CreateDXGIFactory2");
-        Compile = Compiler.Get<PFN_D3DCompile>("D3DCompile");
+        static NoDestructor<SharedLibrary> d3d12, dxgi, compiler;
+        if (!d3d12->IsOpen() && !d3d12->Open("d3d12.dll")) { error = "d3d12.dll not found (Windows 10 or newer required)"; return false; }
+        if (!dxgi->IsOpen() && !dxgi->Open("dxgi.dll")) { error = "dxgi.dll not found"; return false; }
+        if (!compiler->IsOpen() && !compiler->Open("d3dcompiler_47.dll")) { error = "d3dcompiler_47.dll not found (HLSL compiler)"; return false; }
+        CreateDevice = d3d12->Get<PFN_CreateDevice>("D3D12CreateDevice");
+        GetDebugInterface = d3d12->Get<PFN_GetDebugInterface>("D3D12GetDebugInterface");
+        SerializeRootSignature = d3d12->Get<PFN_SerializeRootSignature>("D3D12SerializeRootSignature");
+        CreateFactory = dxgi->Get<PFN_CreateDXGIFactory2>("CreateDXGIFactory2");
+        Compile = compiler->Get<PFN_D3DCompile>("D3DCompile");
         if (!CreateDevice || !SerializeRootSignature || !CreateFactory || !Compile) { error = "DirectX 12 entry points missing"; return false; }
         return true;
     }
@@ -401,7 +402,7 @@ public:
             Com<ID3D12Resource> upload = CreateCommitted(D3D12_HEAP_TYPE_UPLOAD, BufferResourceDesc(b.Size), D3D12_RESOURCE_STATE_GENERIC_READ);
             if (!upload) return {};
             void* p = nullptr;
-            upload->Map(0, nullptr, &p);
+            if (FAILED(upload->Map(0, nullptr, &p)) || !p) { LAPIS_ERROR("D3D12: mapping an upload buffer failed"); return {}; }
             std::memcpy(p, desc.Data, (size_t)desc.Size);
             upload->Unmap(0, nullptr);
             ImmediateBegin();
@@ -415,7 +416,7 @@ public:
             // Dynamic: CPU-writable upload heap, persistently mapped.
             b.Resource = CreateCommitted(D3D12_HEAP_TYPE_UPLOAD, BufferResourceDesc(b.Size), D3D12_RESOURCE_STATE_GENERIC_READ);
             if (!b.Resource) return {};
-            b.Resource->Map(0, nullptr, &b.Mapped);
+            if (FAILED(b.Resource->Map(0, nullptr, &b.Mapped)) || !b.Mapped) { LAPIS_ERROR("D3D12: mapping a dynamic buffer failed"); return {}; }
         }
         b.Address = b.Resource->GetGPUVirtualAddress();
         BufferHandle h;
@@ -723,7 +724,7 @@ public:
         if (clear.Color && hasColor) m_List->ClearRenderTargetView(rtv, clear.Rgba, 0, nullptr);
         if (clear.Depth && hasDepth) m_List->ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH, clear.DepthValue, 0, 0, nullptr);
         m_Bound = nullptr;
-        for (u32 i = 0; i < TextureSlots; ++i) m_Slots[i] = {};
+        for (auto& slot : m_Slots) slot = {};
         m_SlotsDirty = true;
     }
 
@@ -848,7 +849,7 @@ public:
                 m_List->RSSetViewports(1, &vp);
                 m_List->RSSetScissorRects(1, &rc);
                 SetPipeline(p);
-                for (u32 i = 0; i < TextureSlots; ++i) m_Slots[i] = {};
+                for (auto& slot : m_Slots) slot = {};
                 m_Slots[0] = s->Depth;
                 m_SlotsDirty = true;
                 FlushTextures();
@@ -972,17 +973,25 @@ private:
     }
 
     // CPU mip chain (box filter) + copy of every level, then ready for sampling.
+    // Level 0 is read straight from the caller's data (no copy); levels 1..n
+    // live in one contiguous buffer.
     void UploadTexture(DXTexture& t, const void* data, const D3D12_RESOURCE_DESC& rd, u32 w, u32 h, u32 mips) {
         const u32 bpp = BytesPerPixel(t.Desc.Fmt);
-        std::vector<std::vector<u8>> levels(mips);
-        const u8* src0 = static_cast<const u8*>(data);
-        levels[0].assign(src0, src0 + size_t(w) * h * bpp);
+        std::vector<const u8*> levels(mips);
+        size_t mipBytes = 0;
+        for (u32 m = 1, lw = w, lh = h; m < mips; ++m) {
+            lw = std::max(lw / 2, 1u);
+            lh = std::max(lh / 2, 1u);
+            mipBytes += size_t(lw) * lh * bpp;
+        }
+        std::vector<u8> mipStorage(mipBytes);
+        levels[0] = static_cast<const u8*>(data);
+        u8* next = mipStorage.data();
         u32 lw = w, lh = h;
         for (u32 m = 1; m < mips; ++m) {
             const u32 nw = std::max(lw / 2, 1u), nh = std::max(lh / 2, 1u);
-            const std::vector<u8>& prev = levels[m - 1];
-            std::vector<u8>& cur = levels[m];
-            cur.resize(size_t(nw) * nh * bpp);
+            const u8* prev = levels[m - 1];
+            u8* cur = next;
             for (u32 y = 0; y < nh; ++y)
                 for (u32 x = 0; x < nw; ++x)
                     for (u32 c = 0; c < bpp; ++c) {
@@ -992,6 +1001,8 @@ private:
                                         prev[(size_t(y1) * lw + x0) * bpp + c] + prev[(size_t(y1) * lw + x1) * bpp + c];
                         cur[(size_t(y) * nw + x) * bpp + c] = (u8)((sum + 2) / 4);
                     }
+            levels[m] = cur;
+            next += size_t(nw) * nh * bpp;
             lw = nw;
             lh = nh;
         }
@@ -1004,12 +1015,11 @@ private:
         Com<ID3D12Resource> upload = CreateCommitted(D3D12_HEAP_TYPE_UPLOAD, BufferResourceDesc(total), D3D12_RESOURCE_STATE_GENERIC_READ);
         if (!upload) return;
         u8* dst = nullptr;
-        upload->Map(0, nullptr, reinterpret_cast<void**>(&dst));
-        lw = w;
+        if (FAILED(upload->Map(0, nullptr, reinterpret_cast<void**>(&dst))) || !dst) { LAPIS_ERROR("D3D12: mapping a texture upload failed"); return; }
         for (u32 m = 0; m < mips; ++m) {
             const size_t rowSize = size_t(std::max(w >> m, 1u)) * bpp;
             for (UINT r = 0; r < rows[m]; ++r)
-                std::memcpy(dst + fp[m].Offset + size_t(r) * fp[m].Footprint.RowPitch, levels[m].data() + size_t(r) * rowSize, rowSize);
+                std::memcpy(dst + fp[m].Offset + size_t(r) * fp[m].Footprint.RowPitch, levels[m] + size_t(r) * rowSize, rowSize);
         }
         upload->Unmap(0, nullptr);
 
@@ -1084,7 +1094,7 @@ private:
             page.Size = std::max<u64>(8ull << 20, (size + 0xFFFF) & ~0xFFFFull);
             page.Resource = CreateCommitted(D3D12_HEAP_TYPE_UPLOAD, BufferResourceDesc(page.Size), D3D12_RESOURCE_STATE_GENERIC_READ);
             if (!page.Resource) return nullptr;
-            page.Resource->Map(0, nullptr, reinterpret_cast<void**>(&page.CPU));
+            if (FAILED(page.Resource->Map(0, nullptr, reinterpret_cast<void**>(&page.CPU))) || !page.CPU) return nullptr;
             page.GPU = page.Resource->GetGPUVirtualAddress();
             r.Pages.push_back(std::move(page));
         }
@@ -1231,7 +1241,7 @@ private:
 
     void Resize(u32 width, u32 height) {
         WaitIdle();
-        for (u32 i = 0; i < SwapBuffers; ++i) m_Backbuffers[i].Reset();
+        for (auto& backbuffer : m_Backbuffers) backbuffer.Reset();
         const HRESULT hr = m_SwapChain->ResizeBuffers(SwapBuffers, width, height, DXGI_FORMAT_R8G8B8A8_UNORM,
                                                       m_Tearing ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0);
         if (FAILED(hr)) LAPIS_ERROR("D3D12: ResizeBuffers({}x{}) failed {}", width, height, HrString(hr));

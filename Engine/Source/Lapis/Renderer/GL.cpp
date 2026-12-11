@@ -4,7 +4,7 @@
 
 namespace Lapis {
 
-#define LAPIS_GL_DEFINE(ret, name, params) PFN_##name name = nullptr;
+#define LAPIS_GL_DEFINE(ret, name, params) PFN_##name name = nullptr; // NOLINT(bugprone-macro-parentheses)
 LAPIS_GL_FUNCTIONS(LAPIS_GL_DEFINE)
 LAPIS_GL_OPTIONAL_FUNCTIONS(LAPIS_GL_DEFINE)
 #undef LAPIS_GL_DEFINE

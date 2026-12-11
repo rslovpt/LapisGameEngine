@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
+#include <new>
 #include <string>
 #include <utility>
 
@@ -75,6 +76,30 @@ public:
 
 private:
     void* m_Handle = nullptr;
+};
+
+// Holds a T that is constructed in place and deliberately never destroyed
+// (like Abseil's / Chromium's NoDestructor). For process-lifetime objects that
+// must survive static destruction - above all shared libraries that cannot be
+// unloaded safely: graphics drivers and language runtimes keep worker threads
+// and atexit handlers that may still run after static destructors, so they
+// stay loaded until the OS tears the process down. No heap allocation.
+//   static NoDestructor<SharedLibrary> s_EGL;   s_EGL->Open("libEGL.so.1");
+template <typename T>
+class NoDestructor {
+public:
+    template <typename... Args>
+    explicit NoDestructor(Args&&... args) { ::new (static_cast<void*>(m_Storage)) T(std::forward<Args>(args)...); }
+    NoDestructor(const NoDestructor&) = delete;
+    NoDestructor& operator=(const NoDestructor&) = delete;
+    // No destructor on purpose: ~T() never runs.
+
+    T& operator*() noexcept { return *Get(); }
+    T* operator->() noexcept { return Get(); }
+    T* Get() noexcept { return std::launder(reinterpret_cast<T*>(m_Storage)); }
+
+private:
+    alignas(T) unsigned char m_Storage[sizeof(T)];
 };
 
 } // namespace Lapis

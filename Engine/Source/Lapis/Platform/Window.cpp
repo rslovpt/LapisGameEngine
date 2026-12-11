@@ -8,7 +8,9 @@ namespace Lapis {
 // Default: honour LAPIS_UI_SCALE (useful for testing), otherwise 100%.
 float Window::GetContentScale() const {
     if (const char* env = std::getenv("LAPIS_UI_SCALE")) {
-        try { const float s = std::stof(env); if (s >= 0.5f && s <= 4.0f) return s; } catch (...) {}
+        char* end = nullptr;
+        const float s = std::strtof(env, &end);
+        if (end != env && s >= 0.5f && s <= 4.0f) return s;
     }
     return 1.0f;
 }

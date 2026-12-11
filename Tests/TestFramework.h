@@ -81,6 +81,12 @@ inline Summary RunAll(std::string* report = nullptr) {
 #define CHECK(cond)                                                                        \
     do { if (!(cond)) ::LapisTest::ReportFailure(__FILE__, __LINE__, #cond); } while (0)
 
+// Like CHECK, but ends the test on failure (for preconditions of later checks).
+#define REQUIRE(cond)                                                                      \
+    do {                                                                                   \
+        if (!(cond)) { ::LapisTest::ReportFailure(__FILE__, __LINE__, #cond); return; }   \
+    } while (0)
+
 #define CHECK_NEAR(a, b)                                                                   \
     do {                                                                                   \
         const double va_ = (a), vb_ = (b);                                                 \

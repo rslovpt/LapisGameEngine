@@ -160,7 +160,7 @@ Result Validate(const Project& project) {
         Scene scene;
         std::string err;
         auto text = FileSystem::ReadText(entry.path().string());
-        if (!text || !SceneSerializer::Deserialize(scene, *text, &err, false)) { r.Errors.push_back(rel + ": " + err); continue; }
+        if (!text || !SceneSerializer::Deserialize(scene, *text, &err, false)) { r.Errors.push_back(std::string(rel).append(": ").append(err)); continue; }
         r.Messages.push_back("scene " + rel + ": " + std::to_string(scene.EntityCount()) + " entities");
         scene.GetRegistry().Each<MeshRendererComponent>([&](EntityID, MeshRendererComponent& mr) {
             if (!IsBuiltinAsset(mr.MeshName) && !fs::exists(fs::path(project.Directory) / mr.MeshName))

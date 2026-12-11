@@ -71,6 +71,36 @@ LAPIS_TEST(ECS, EachSafeWhileDestroying) {
     CHECK(r.AliveCount() == 0);
 }
 
+LAPIS_TEST(ECS, EachSkipsReusedSlots) {
+    Registry r;
+    const EntityID a = r.Create();
+    r.Add<Health>(a).Value = 1;
+    const EntityID b = r.Create();
+    r.Add<Health>(b).Value = 2;
+    int visited = 0;
+    r.Each<Health>([&](EntityID e, Health&) {
+        ++visited;
+        if (e == a) {
+            r.Destroy(b);
+            const EntityID c = r.Create(); // reuses b's slot
+            CHECK(c.Index == b.Index);
+            r.Add<Health>(c).Value = 3;
+        }
+    });
+    CHECK(visited == 1);
+}
+
+LAPIS_TEST(ECS, NestedEach) {
+    Registry r;
+    for (int i = 0; i < 4; ++i) r.Add<Health>(r.Create()).Value = i;
+    int pairs = 0, sum = 0;
+    r.Each<Health>([&](EntityID, Health& outer) {
+        r.Each<Health>([&](EntityID, Health& inner) { ++pairs; sum += outer.Value * inner.Value; });
+    });
+    CHECK(pairs == 16);
+    CHECK(sum == 36); // (0+1+2+3)^2
+}
+
 LAPIS_TEST(Scene, HierarchyTransforms) {
     Scene scene;
     Entity parent = scene.CreateEntity("Parent");

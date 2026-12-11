@@ -27,8 +27,8 @@ std::vector<RHI::VertexAttribute> MeshLayout(bool instanced, bool full) {
         a.push_back({8, 0, AttribFormat::UNorm8x4, 32});   // packed vertex color
     }
     if (instanced) {
-        for (u8 i = 0; i < 4; ++i) a.push_back({u8(3 + i), 1, AttribFormat::Float4, u32(i * 16)});   // model columns
-        if (full) a.push_back({7, 1, AttribFormat::Float4, 64});                                        // tint
+        for (u8 i = 0; i < 3; ++i) a.push_back({u8(3 + i), 1, AttribFormat::Float4, u32(i * 16)});   // model rows
+        if (full) a.push_back({7, 1, AttribFormat::UNorm8x4, 48});                                      // packed tint
     }
     return a;
 }
@@ -57,18 +57,15 @@ void Renderer::CreateTarget(Target& t, u32 w, u32 h, RHI::Format color, RHI::For
     desc.Samples = samples;
     desc.RenderTarget = true;
     desc.Name = name;
-    if (color != RHI::Format::None) { desc.Fmt = color; t.Color = m_Device->CreateTexture(desc); }
-    if (depth != RHI::Format::None) { desc.Fmt = depth; t.Depth = m_Device->CreateTexture(desc); }
-    t.RT = m_Device->CreateRenderTarget(t.Color, t.Depth, name);
+    if (color != RHI::Format::None) { desc.Fmt = color; t.Color = RHI::OwnedTexture(*m_Device, m_Device->CreateTexture(desc)); }
+    if (depth != RHI::Format::None) { desc.Fmt = depth; t.Depth = RHI::OwnedTexture(*m_Device, m_Device->CreateTexture(desc)); }
+    t.RT = RHI::OwnedRenderTarget(*m_Device, m_Device->CreateRenderTarget(t.Color, t.Depth, name));
     t.Width = w;
     t.Height = h;
 }
 
 void Renderer::DestroyTarget(Target& t) {
-    if (!m_Device) return;
-    if (t.RT) m_Device->Destroy(t.RT);
-    if (t.Color) m_Device->Destroy(t.Color);
-    if (t.Depth) m_Device->Destroy(t.Depth);
+    t.RT.Reset();      // the render target first, then its textures
     t = Target{};
 }
 
@@ -109,7 +106,7 @@ void Renderer::CreatePipelines() {
         d.Samples = samples;
         d.Name = shader;
         configure(d);
-        return m_Device->CreatePipeline(d);
+        return RHI::OwnedPipeline(*m_Device, m_Device->CreatePipeline(d));
     };
     auto none = [](PipelineDesc&) {};
 
@@ -117,7 +114,7 @@ void Renderer::CreatePipelines() {
     m_P.Lit = make("Lit", HDRFormat, RF::D24, m_Samples, [](PipelineDesc& d) {
         d.Attributes = MeshLayout(true, true);
         d.Strides[0] = sizeof(Vertex);
-        d.Strides[1] = sizeof(Mat4) + sizeof(Vec4);
+        d.Strides[1] = sizeof(InstanceData);
         d.Cull = CullMode::Back;
         d.Depth = DepthMode::Less;
         d.Blend = BlendMode::Opaque;
@@ -132,7 +129,7 @@ void Renderer::CreatePipelines() {
     m_P.Shadow = make("Shadow", RF::None, ShadowFormat, 1, [](PipelineDesc& d) {
         d.Attributes = MeshLayout(true, false);
         d.Strides[0] = sizeof(Vertex);
-        d.Strides[1] = sizeof(Mat4) + sizeof(Vec4);
+        d.Strides[1] = sizeof(InstanceData);
         d.Cull = CullMode::None;          // single-sided geometry (planes) must still cast
         d.Depth = DepthMode::Less;
         d.DepthBias = 4.0f;
@@ -150,15 +147,7 @@ void Renderer::CreatePipelines() {
     m_PipelineSamples = m_Samples;
 }
 
-void Renderer::DestroyPipelines() {
-    if (!m_Device) return;
-    RHI::PipelineHandle* all[] = {&m_P.Lit, &m_P.Shadow, &m_P.Sky, &m_P.Line, &m_P.SSAO, &m_P.Blur, &m_P.BloomDown,
-                                  &m_P.BloomUp, &m_P.Composite, &m_P.FXAA, &m_P.Upscale, &m_P.Sharpen};
-    for (RHI::PipelineHandle* p : all) {
-        if (*p) m_Device->Destroy(*p);
-        *p = {};
-    }
-}
+void Renderer::DestroyPipelines() { m_P = Pipelines{}; }   // each OwnedPipeline releases itself
 
 void Renderer::Shutdown() {
     if (!m_Device) return;
@@ -168,7 +157,9 @@ void Renderer::Shutdown() {
     for (Target& t : m_BloomMips) DestroyTarget(t);
     m_BloomMips.clear();
     m_White.reset(); m_Black.reset();
-    m_PointLights.clear(); m_Lines.clear(); m_InstanceData.clear(); m_DrawList.clear();
+    // Release memory (not just size): the renderer may be re-initialized on another device.
+    m_PointLights = {}; m_Lines = {}; m_InstanceData = {}; m_DrawList = {};
+    m_Inside = {}; m_Visible = {}; m_Casters = {}; m_Batches = {};
     m_Initialized = false;
     m_Device = nullptr;
 }
@@ -306,6 +297,7 @@ void Renderer::EndFrame() {
 }
 
 RHI::BufferView Renderer::BuildBatches(const std::vector<const DrawItem*>& items, std::vector<Batch>& out) {
+    out.clear();
     m_InstanceData.clear();
     m_InstanceData.reserve(items.size());
     for (const DrawItem* item : items) {
@@ -313,7 +305,11 @@ RHI::BufferView Renderer::BuildBatches(const std::vector<const DrawItem*>& items
             ++out.back().Count;
         else
             out.push_back({item->MeshPtr, item->MaterialPtr, m_InstanceData.size(), 1});
-        m_InstanceData.push_back({item->Transform, item->Tint});
+        const Mat4& m = item->Transform;   // column-major: (row r, col c) = m[c * 4 + r]
+        m_InstanceData.push_back({Vec4(m(0, 0), m(0, 1), m(0, 2), m(0, 3)),
+                                  Vec4(m(1, 0), m(1, 1), m(1, 2), m(1, 3)),
+                                  Vec4(m(2, 0), m(2, 1), m(2, 2), m(2, 3)),
+                                  PackColor(item->Tint)});
     }
     if (m_InstanceData.empty()) return {};
     return m_Device->Transient(m_InstanceData.data(), m_InstanceData.size() * sizeof(InstanceData), sizeof(InstanceData));
@@ -382,22 +378,20 @@ void Renderer::ShadowPass(ShadowCascades& out) {
         out.Bias[c] = std::max(0.75f * texelWorld / (back + radius), 2.0f / 65535.0f);   // 0..1 depth units, >= 2 D16 steps
 
         const Frustum lightFrustum(lightSpace);
-        std::vector<const DrawItem*> casters;
-        casters.reserve(m_DrawList.size() / (size_t)count + 16);
+        m_Casters.clear();
         for (const DrawItem& item : m_DrawList) {
             if (item.MaterialPtr && (!item.MaterialPtr->CastShadows || item.MaterialPtr->Unlit)) continue;
             if (!lightFrustum.Intersects(item.WorldBounds)) continue;
             // Tiny objects don't need far cascades.
             if (c >= 2 && Length(item.WorldBounds.Size()) < texelWorld * 2.0f) continue;
-            casters.push_back(&item);
+            m_Casters.push_back(&item);
         }
-        if (casters.empty()) continue;
-        std::vector<Batch> batches;
-        const RHI::BufferView instances = BuildBatches(casters, batches);
+        if (m_Casters.empty()) continue;
+        const RHI::BufferView instances = BuildBatches(m_Casters, m_Batches);
         m_Device->SetViewport((i32)((c % 2) * res), (i32)((c < 2 ? 0 : 1) * res), res, res);
         ShaderTypes::MatrixOnly cb{lightSpace};
         m_Device->SetConstants(0, &cb, sizeof(cb));
-        for (const Batch& b : batches) {
+        for (const Batch& b : m_Batches) {
             b.MeshPtr->Bind(*m_Device);
             m_Device->SetVertexBuffer(1, {instances.Buffer, instances.Offset + b.First * sizeof(InstanceData), sizeof(InstanceData)});
             m_Device->DrawIndexed(b.MeshPtr->GetIndexCount(), b.Count);
@@ -449,7 +443,8 @@ void Renderer::MainPass(const ShadowCascades& shadow, bool shadows) {
     }
 
     // Frustum + draw distance culling on the job system; compaction keeps draw order.
-    std::vector<u8> inside(m_DrawList.size());
+    m_Inside.resize(m_DrawList.size());
+    u8* inside = m_Inside.data();
     const Vec3 eye = m_Camera.Position;
     const float drawDistance = m_Settings.DrawDistance;
     JobSystem::ParallelFor((u32)m_DrawList.size(), 512, [&](u32 begin, u32 end) {
@@ -460,14 +455,12 @@ void Renderer::MainPass(const ShadowCascades& shadow, bool shadows) {
             inside[i] = near && frustum.Intersects(b) ? 1 : 0;
         }
     });
-    std::vector<const DrawItem*> visible;
-    visible.reserve(m_DrawList.size());
+    m_Visible.clear();
     for (size_t i = 0; i < m_DrawList.size(); ++i) {
         if (!inside[i]) { ++m_Stats.Culled; continue; }
-        visible.push_back(&m_DrawList[i]);
+        m_Visible.push_back(&m_DrawList[i]);
     }
-    std::vector<Batch> batches;
-    const RHI::BufferView instances = BuildBatches(visible, batches);
+    const RHI::BufferView instances = BuildBatches(m_Visible, m_Batches);
 
     RHI::ClearValues clear;
     clear.Color = clear.Depth = true;
@@ -481,7 +474,7 @@ void Renderer::MainPass(const ShadowCascades& shadow, bool shadows) {
 
     static const Material s_DefaultMaterial;
     const Material* bound = nullptr;
-    for (const Batch& b : batches) {
+    for (const Batch& b : m_Batches) {
         const Material* mat = b.MaterialPtr ? b.MaterialPtr : &s_DefaultMaterial;
         if (mat != bound) {
             bound = mat;

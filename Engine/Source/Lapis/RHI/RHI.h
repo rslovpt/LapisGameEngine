@@ -165,8 +165,12 @@ public:
     static Scope<Device> Create(API api, Window& window, std::string* error = nullptr);
     static bool IsCompiledIn(API api);
 
-    virtual ~Device() = default;
+    virtual ~Device();
     virtual const DeviceInfo& GetInfo() const = 0;
+    // True while `device` exists. Owned<> handles check it, so a resource that
+    // outlives its device (shutdown-order mistake) is skipped instead of
+    // touching freed memory.
+    static bool IsAlive(const Device* device);
 
     // ---- resources ----
     virtual BufferHandle CreateBuffer(const BufferDesc& desc) = 0;
@@ -213,7 +217,49 @@ public:
 
     // Counters for the stats overlay.
     u32 FrameDrawCalls = 0;
+
+protected:
+    Device();
 };
+
+// Owning handle (RAII): destroys the resource on the device that created it
+// when it goes out of scope or is reset. Move-only, converts to the plain
+// handle wherever one is expected.
+template <typename H>
+class Owned {
+public:
+    Owned() = default;
+    Owned(Device& device, H handle) noexcept : m_Device(&device), m_Handle(handle) {}
+    ~Owned() { Reset(); }
+    Owned(Owned&& o) noexcept : m_Device(o.m_Device), m_Handle(o.m_Handle) { o.m_Handle = H{}; }
+    Owned& operator=(Owned&& o) noexcept {
+        if (this != &o) {
+            Reset();
+            m_Device = o.m_Device;
+            m_Handle = o.m_Handle;
+            o.m_Handle = H{};
+        }
+        return *this;
+    }
+    Owned(const Owned&) = delete;
+    Owned& operator=(const Owned&) = delete;
+
+    void Reset() noexcept {
+        if (m_Handle && Device::IsAlive(m_Device)) m_Device->Destroy(m_Handle);
+        m_Handle = H{};
+    }
+    H Get() const noexcept { return m_Handle; }
+    operator H() const noexcept { return m_Handle; }   // NOLINT(google-explicit-constructor): used like the handle
+    explicit operator bool() const noexcept { return static_cast<bool>(m_Handle); }
+
+private:
+    Device* m_Device = nullptr;
+    H m_Handle{};
+};
+using OwnedBuffer = Owned<BufferHandle>;
+using OwnedTexture = Owned<TextureHandle>;
+using OwnedRenderTarget = Owned<RenderTargetHandle>;
+using OwnedPipeline = Owned<PipelineHandle>;
 
 // The device used by resources created without an explicit device
 // (Texture2D, Mesh, ...). Set by the application.

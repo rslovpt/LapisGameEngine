@@ -52,6 +52,9 @@ public:
     ScriptEngine&  GetScripts();                 // creates the Luau VM on first use
     ScriptEngine*  TryGetScripts() const { return m_Scripts.get(); }   // nullptr if no scripts yet
     AssetManager&  GetAssets();
+    // Uses an existing asset cache (the editor keeps one per project, so undo
+    // and play/stop don't reload every mesh and texture from disk).
+    void ShareAssets(Ref<AssetManager> assets);
 
     // Root folder for relative asset/script paths (a project's Content dir).
     void SetAssetRoot(const std::string& root);
@@ -109,8 +112,9 @@ private:
     Scope<Python::Host> m_Python;      // only created when a .py script exists
     Python::Host& GetPython();
     void StartPythonScripts();
-    Scope<AssetManager> m_Assets;
+    Ref<AssetManager> m_Assets;      // may be shared between scenes (ShareAssets)
     std::vector<EntityID> m_DestroyQueue;
+    std::vector<EntityID> m_EntityScratch;   // reused by FlushDestroyQueue / StartPythonScripts
     std::vector<DebugLineCmd> m_DebugLines;
     std::vector<HudCommand> m_Hud;
     u64  m_TransformFrame = 0;

@@ -10,7 +10,10 @@
 // detected. References returned by Add/Get stay valid until another component
 // of the same type is added or removed.
 
+#include <atomic>
+#include <deque>
 #include <limits>
+#include <tuple>
 #include <type_traits>
 #include <vector>
 
@@ -32,7 +35,10 @@ struct EntityID {
 };
 
 namespace Detail {
-    inline u32 NextComponentTypeID() { static u32 next = 0; return next++; }
+    inline u32 NextComponentTypeID() {
+        static std::atomic<u32> next{0};
+        return next.fetch_add(1, std::memory_order_relaxed);
+    }
     template <typename T> u32 ComponentTypeID() { static const u32 id = NextComponentTypeID(); return id; }
 }
 
@@ -153,17 +159,31 @@ public:
     }
 
     // Calls fn(EntityID, Ts&...) for every entity that has all of Ts.
-    // Safe against adding/removing components or entities inside fn
-    // (entities created during iteration are not visited).
+    // Safe against adding/removing components or entities inside fn, and
+    // against nested Each calls. Entities created during iteration (even ones
+    // that reuse a destroyed entity's slot) are not visited.
+    //
+    // The pools are resolved once and the owner list is snapshotted into a
+    // per-nesting-depth scratch buffer that keeps its capacity, so a warm
+    // Each performs no allocations.
     template <typename First, typename... Rest, typename F>
     void Each(F&& fn) {
-        auto* first = static_cast<ComponentPool<First>*>(FindPoolMutable<First>());
-        if (!first) return;
-        const std::vector<u32> owners = first->Owners(); // snapshot
-        for (u32 index : owners) {
-            const EntityID e = FromIndex(index);
-            if (!Has<First>(e) || !(Has<Rest>(e) && ...)) continue;
-            fn(e, Get<First>(e), Get<Rest>(e)...);
+        ComponentPool<First>* first = TypedPool<First>();
+        if (!first || first->Size() == 0) return;
+        const std::tuple<ComponentPool<Rest>*...> rest{TypedPool<Rest>()...};
+        if (!(std::get<ComponentPool<Rest>*>(rest) && ...)) return; // a type nobody has
+
+        if (m_EachDepth == m_EachScratch.size()) m_EachScratch.emplace_back(); // deque: stable references
+        std::vector<EntityID>& snapshot = m_EachScratch[m_EachDepth];
+        snapshot.clear();
+        for (const u32 index : first->Owners()) snapshot.push_back({index, m_Generations[index]});
+        ++m_EachDepth;
+        const struct DepthGuard { u32& Depth; ~DepthGuard() { --Depth; } } guard{m_EachDepth};
+
+        for (const EntityID e : snapshot) {
+            if (!m_Alive[e.Index] || m_Generations[e.Index] != e.Generation) continue;
+            if (!first->Has(e.Index) || !(std::get<ComponentPool<Rest>*>(rest)->Has(e.Index) && ...)) continue;
+            fn(e, first->Get(e.Index), std::get<ComponentPool<Rest>*>(rest)->Get(e.Index)...);
         }
     }
 
@@ -175,6 +195,7 @@ public:
     }
 
     void Clear() {
+        LAPIS_ASSERT(m_EachDepth == 0, "Registry::Clear called during Each");
         m_Pools.clear();
         m_Generations.clear();
         m_Alive.clear();
@@ -197,12 +218,15 @@ private:
         const u32 id = Detail::ComponentTypeID<T>();
         return id < m_Pools.size() ? m_Pools[id].get() : nullptr;
     }
+    template <typename T> ComponentPool<T>* TypedPool() { return static_cast<ComponentPool<T>*>(FindPoolMutable<T>()); }
 
     std::vector<Scope<IComponentPool>> m_Pools;
     std::vector<u32>  m_Generations;
     std::vector<bool> m_Alive;
     std::vector<u32>  m_FreeList;
     size_t m_AliveCount = 0;
+    std::deque<std::vector<EntityID>> m_EachScratch; // one snapshot buffer per Each nesting level
+    u32 m_EachDepth = 0;
 };
 
 } // namespace Lapis

@@ -1,5 +1,7 @@
 #include "Lapis/Renderer/Texture.h"
 
+#include <cmath>
+
 #include "Lapis/Core/Log.h"
 
 namespace Lapis {
@@ -18,17 +20,13 @@ Texture2D::Texture2D(const Image& image, const TextureSpec& spec) : m_Width(imag
     desc.Mipmaps = spec.Mipmaps && spec.Filter == TextureFilter::Trilinear;
     desc.Data = image.Pixels.data();
     desc.Name = "Texture2D";
-    m_Handle = device->CreateTexture(desc);
+    m_Handle = RHI::OwnedTexture(*device, device->CreateTexture(desc));
     if (spec.Filter == TextureFilter::Nearest) m_Sampler = RHI::Sampler::PointClamp;
     else if (!desc.Mipmaps) m_Sampler = spec.Wrap == TextureWrap::Clamp ? RHI::Sampler::LinearClamp : RHI::Sampler::LinearWrap;
 }
 
-Texture2D::~Texture2D() {
-    if (m_Handle) if (RHI::Device* device = RHI::Current()) device->Destroy(m_Handle);
-}
-
 namespace {
-    u8 ToByte(float v) { return static_cast<u8>(Clamp(v, 0.0f, 1.0f) * 255.0f + 0.5f); }
+    u8 ToByte(float v) { return static_cast<u8>(std::lround(Clamp(v, 0.0f, 1.0f) * 255.0f)); }
 }
 
 Ref<Texture2D> Texture2D::CreateSolid(const Vec4& color) {

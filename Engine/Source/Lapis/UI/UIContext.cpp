@@ -488,7 +488,7 @@ void UIContext::ProgressDialog(const std::string& title, const std::string& step
     m_R.Rect(x, y, w, h, Style.Popup, 8.0f);
     m_R.RectOutline(x, y, w, h, Style.Border, 1.0f, 8.0f);
     m_R.Text(x + 16, y + 14, title, Style.Text, 1.1f);
-    const std::string pct = std::to_string((int)(fraction * 100.0f + 0.5f)) + "%";
+    const std::string pct = std::to_string(std::lround(fraction * 100.0f)) + "%";
     const float barX = x + 20, barY = y + 50, barW = w - 40, barH = 22;
     m_R.Rect(barX, barY, barW, barH, Style.Button, barH * 0.5f);
     if (fraction > 0.0f) m_R.Rect(barX, barY, std::max(barW * fraction, barH), barH, Style.Hover, barH * 0.5f);

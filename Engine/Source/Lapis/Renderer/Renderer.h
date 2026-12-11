@@ -77,7 +77,7 @@ public:
 
     // Applies every quality / effect / post-processing option. Options the
     // GPU or backend can't run fall back automatically (see GraphicsSettings).
-    void ApplySettings(const GraphicsSettings& settings);
+    void ApplySettings(const GraphicsSettings& requested);
     const GraphicsSettings& GetSettings() const { return m_Settings; }
     const GPUInfo& GetGPUInfo() const { return m_GPU; }
     GraphicsAPI GetAPI() const;
@@ -109,13 +109,21 @@ private:
         AABB      WorldBounds;
     };
     struct DebugVertex { Vec3 Position; Vec4 Color; };
-    struct InstanceData { Mat4 Model; Vec4 Tint; };
+    // Per-instance data uploaded every frame: the model matrix as three rows
+    // (the last row of an affine transform is always 0,0,0,1) plus a packed
+    // RGBA8 tint. 52 bytes instead of 80 (Mat4 + Vec4).
+    struct InstanceData {
+        Vec4 Row0, Row1, Row2;
+        u32  Tint;
+    };
+    static_assert(sizeof(InstanceData) == 52, "InstanceData must stay packed");
     struct Batch { Mesh* MeshPtr; Material* MaterialPtr; size_t First; u32 Count; };
 
-    // A render target with its own textures.
+    // A render target and its textures; everything is released automatically
+    // (RAII). Members are destroyed in reverse order: RT first, then textures.
     struct Target {
-        RHI::TextureHandle Color, Depth;
-        RHI::RenderTargetHandle RT;
+        RHI::OwnedTexture Color, Depth;
+        RHI::OwnedRenderTarget RT;
         u32 Width = 0, Height = 0;
     };
     void CreateTarget(Target& t, u32 w, u32 h, RHI::Format color, RHI::Format depth, u32 samples, const char* name);
@@ -148,7 +156,7 @@ private:
     u32 m_Samples = 4;
 
     struct Pipelines {
-        RHI::PipelineHandle Lit, Shadow, Sky, Line, SSAO, Blur, BloomDown, BloomUp, Composite, FXAA, Upscale, Sharpen;
+        RHI::OwnedPipeline Lit, Shadow, Sky, Line, SSAO, Blur, BloomDown, BloomUp, Composite, FXAA, Upscale, Sharpen;
     } m_P;
     u32 m_PipelineSamples = 0;                   // MSAA the scene pipelines were built for
 
@@ -162,6 +170,10 @@ private:
     u32 m_ShadowMapSize = 0;
 
     std::vector<InstanceData> m_InstanceData;
+    // Per-frame scratch (cleared, never shrunk: no heap allocations once warm).
+    std::vector<u8>              m_Inside;
+    std::vector<const DrawItem*> m_Visible, m_Casters;
+    std::vector<Batch>           m_Batches;
     Ref<Texture2D> m_White, m_Black;
     GraphicsSettings m_Settings;
     GPUInfo m_GPU;

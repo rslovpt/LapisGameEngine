@@ -32,20 +32,13 @@ Mesh::Mesh(const MeshData& data, const std::string& name)
     vb.Size = data.Vertices.size() * sizeof(Vertex);
     vb.Data = data.Vertices.data();
     vb.Name = "MeshVertices";
-    m_VertexBuffer = device->CreateBuffer(vb);
+    m_VertexBuffer = RHI::OwnedBuffer(*device, device->CreateBuffer(vb));
     RHI::BufferDesc ib;
     ib.Type = RHI::BufferType::Index;
     ib.Size = data.Indices.size() * sizeof(u32);
     ib.Data = data.Indices.data();
     ib.Name = "MeshIndices";
-    m_IndexBuffer = device->CreateBuffer(ib);
-}
-
-Mesh::~Mesh() {
-    if (RHI::Device* device = RHI::Current()) {
-        if (m_VertexBuffer) device->Destroy(m_VertexBuffer);
-        if (m_IndexBuffer) device->Destroy(m_IndexBuffer);
-    }
+    m_IndexBuffer = RHI::OwnedBuffer(*device, device->CreateBuffer(ib));
 }
 
 void Mesh::Bind(RHI::Device& device) const {

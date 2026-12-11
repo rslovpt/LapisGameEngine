@@ -1,13 +1,28 @@
 #include "Lapis/Assets/AssetManager.h"
 
+#include <cctype>
 #include <filesystem>
+#include <string_view>
 
+#include "Lapis/Assets/GltfLoader.h"
 #include "Lapis/Assets/ImageLoader.h"
 #include "Lapis/Assets/ObjLoader.h"
 #include "Lapis/Core/FileSystem.h"
 #include "Lapis/Core/Log.h"
 
 namespace Lapis {
+
+namespace {
+bool IsGltf(std::string_view name) {
+    auto endsWith = [&](std::string_view ext) {
+        if (name.size() < ext.size()) return false;
+        for (size_t i = 0; i < ext.size(); ++i)
+            if (std::tolower((unsigned char)name[name.size() - ext.size() + i]) != ext[i]) return false;
+        return true;
+    };
+    return endsWith(".glb") || endsWith(".gltf");
+}
+} // namespace
 
 std::string AssetManager::Resolve(const std::string& path) const {
     const std::filesystem::path p(path);
@@ -22,6 +37,7 @@ Ref<Mesh> AssetManager::GetMesh(const std::string& name) {
     if (name == "Cube")        mesh = CreateRef<Mesh>(MeshFactory::Cube(), name);
     else if (name == "Sphere") mesh = CreateRef<Mesh>(MeshFactory::Sphere(), name);
     else if (name == "Plane")  mesh = CreateRef<Mesh>(MeshFactory::Plane(), name);
+    else if (IsGltf(name)) { if (auto data = GltfLoader::Load(Resolve(name))) mesh = CreateRef<Mesh>(*data, name); }
     else if (auto data = ObjLoader::Load(Resolve(name))) mesh = CreateRef<Mesh>(*data, name);
 
     if (!mesh) {

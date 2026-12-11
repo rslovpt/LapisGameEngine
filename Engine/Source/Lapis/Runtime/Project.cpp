@@ -5,6 +5,7 @@
 #include <sstream>
 
 #include "Lapis/Core/FileSystem.h"
+#include "Lapis/Core/Parse.h"
 #include "Lapis/Core/Log.h"
 
 namespace Lapis {
@@ -17,7 +18,7 @@ namespace {
         return s.substr(a, b - a + 1);
     }
     bool ToBool(const std::string& v) { return v == "1" || v == "true" || v == "True" || v == "yes"; }
-    u32 ToU32(const std::string& v, u32 def) { try { return (u32)std::stoul(v); } catch (...) { return def; } }
+    u32 ToU32(const std::string& v, u32 def) { return ParseNumberOr<u32>(v, def); }
 }
 
 std::optional<Project> Project::Parse(const std::string& text, const std::string& directory) {

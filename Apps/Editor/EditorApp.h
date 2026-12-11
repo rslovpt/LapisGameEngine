@@ -66,6 +66,29 @@ struct LogLine {
     std::string Text;
 };
 
+// Undo / redo snapshots (serialized scenes) with a memory budget: the oldest
+// undo steps are dropped once the history holds more than MaxSteps snapshots
+// or MaxBytes of text.
+class UndoHistory {
+public:
+    static constexpr size_t MaxSteps = 100;
+    static constexpr size_t MaxBytes = size_t(64) << 20;   // 64 MB
+
+    void Record(std::string snapshot);                    // new edit: clears redo
+    bool CanUndo() const { return !m_Undo.empty(); }
+    bool CanRedo() const { return !m_Redo.empty(); }
+    // Moves `current` to the other stack and returns the snapshot to restore.
+    std::string Undo(std::string current);
+    std::string Redo(std::string current);
+    void Clear() { m_Undo.clear(); m_Redo.clear(); m_Bytes = 0; }
+    size_t Bytes() const { return m_Bytes; }
+
+private:
+    void Trim();
+    std::deque<std::string> m_Undo, m_Redo;
+    size_t m_Bytes = 0;
+};
+
 enum class GizmoMode { Select, Move, Scale, Rotate };
 enum class RibbonTab { Home, Model, Test, View };
 
@@ -100,6 +123,7 @@ private:
     void DrawExplorer(UIContext& ui, float x, float y, float w, float h);
     void DrawProperties(UIContext& ui, float x, float y, float w, float h);
     void DrawToolbox(UIContext& ui, float x, float y, float w, float h);
+    void RunToolAction(int action);
     void DrawOutput(UIContext& ui, float x, float y, float w, float h);
     void DrawEntityContextMenu(UIContext& ui);
     void DrawAddComponentMenu(UIContext& ui);
@@ -109,6 +133,7 @@ private:
     void RunCommand(const std::string& command);
     void DrawColorPalette(UIContext& ui);
     void RefreshProjectFiles(bool force = false);
+    const std::vector<std::string>& OptionsWith(const std::vector<std::string>& options, const std::string& current, int& index);
 
     // ---- dialogs (EditorDialogs.cpp) ----
     void DrawSettingsDialog(UIContext& ui);
@@ -205,6 +230,19 @@ private:
     float m_ExplorerScroll = 0, m_PropertiesScroll = 0, m_ToolboxScroll = 0, m_OutputScroll = 0;
     bool  m_OutputFollow = true, m_OutputErrorsOnly = false;
     std::set<u32> m_Collapsed;                   // collapsed explorer nodes (entity index)
+    struct ExplorerRow {
+        enum Type : u8 { Object, Workspace, Lighting };
+        EntityID Id;
+        u16  Depth;
+        bool HasChildren;
+        Type Kind;
+    };
+    // Explorer scratch (rebuilt every frame, capacity kept).
+    std::vector<ExplorerRow> m_ExplorerRows;
+    std::vector<u32>         m_TreeFirst, m_TreeCursor;
+    std::vector<EntityID>    m_TreeChildren, m_TreeRoots;
+    std::vector<std::pair<EntityID, int>> m_TreeStack;
+    EntityID m_ExplorerLastSelected;
     std::set<std::string> m_ClosedCategories;    // collapsed property categories
     EntityID m_RenameEntity;
     std::string m_RenameText;
@@ -219,8 +257,17 @@ private:
     EntityID m_PaletteEntity;
     Vec2 m_PaletteAnchor;
     std::vector<std::string> m_ModelFiles, m_TextureFiles, m_SceneFiles, m_ScriptFiles;
+    std::vector<std::string> m_MeshOptions, m_TextureOptions;   // combo lists (cached per scan)
+    std::vector<std::string> m_ComboScratch;
+    std::vector<std::string> m_ModelNames;      // file stems of m_ModelFiles (cached per scan)
+    std::vector<Icon>        m_ModelIcons;
+    std::vector<u32>         m_ToolboxShown;    // scratch: filtered toolbox items
     double m_FileScanTime = -100.0;
     std::deque<LogLine> m_Log;
+    std::vector<u32>     m_OutputIndex;        // scratch: filtered line indices
+    std::vector<LogLine> m_OutputVisible;      // scratch: lines on screen
+    size_t m_OutputVisibleCount = 0;
+    int    m_OutputFirst = 0;
     std::mutex m_LogMutex;
     int  m_LogListener = -1;
     size_t m_LogWarnings = 0, m_LogErrors = 0;
@@ -230,7 +277,8 @@ private:
     u32   m_PerfFrames = 0;
     CodeEditor m_Code;
     std::string m_Snapshot;
-    std::vector<std::string> m_UndoStack, m_RedoStack;
+    UndoHistory m_History;
+    Ref<AssetManager> m_Assets;         // one asset cache per project, shared by every scene snapshot
     std::string m_Status;
     EntityID m_Selected;
 

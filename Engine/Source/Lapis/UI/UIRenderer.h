@@ -74,9 +74,9 @@ private:
 
     std::vector<UIVertex> m_Vertices;
     RHI::Device*        m_Device = nullptr;
-    RHI::PipelineHandle m_Pipeline;
-    RHI::TextureHandle  m_FontTexture;
-    RHI::TextureHandle  m_IconTexture;
+    RHI::OwnedPipeline  m_Pipeline;       // GPU objects: released automatically (RAII)
+    RHI::OwnedTexture   m_FontTexture;
+    RHI::OwnedTexture   m_IconTexture;
     std::vector<Vec4>   m_ClipStack;      // pixels: x0, y0, x1, y1
     u32   m_Width = 1, m_Height = 1;
     float m_Scale = 1.0f, m_LogicalW = 1.0f, m_LogicalH = 1.0f;

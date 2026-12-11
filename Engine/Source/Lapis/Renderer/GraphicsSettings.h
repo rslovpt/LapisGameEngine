@@ -33,7 +33,7 @@ struct GPUInfo {
     bool        NVIDIA_RTX = false;   // RTX-class NVIDIA GPU (DLSS capable hardware)
     float       MaxAnisotropy = 1.0f;
 
-    static GPUInfo FromDevice(const RHI::DeviceInfo& info);
+    static GPUInfo FromDevice(const RHI::DeviceInfo& d);
     static const char* VendorString(GPUVendor v);
 };
 

@@ -1,13 +1,15 @@
 #include "Lapis/Assets/GltfLoader.h"
 
+#include <algorithm>
+#include <climits>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
-#include <fstream>
 #include <map>
-#include <memory>
+#include <string_view>
 
+#include "Lapis/Core/FileSystem.h"
 #include "Lapis/Core/Log.h"
 
 namespace Lapis::GltfLoader {
@@ -38,8 +40,25 @@ struct Json {
     bool Has(const std::string& key) const { return T == Type::Object && O.count(key) > 0; }
     size_t Size() const { return T == Type::Array ? A.size() : 0; }
     double Num(double def = 0.0) const { return T == Type::Number ? N : def; }
-    int Int(int def = -1) const { return T == Type::Number ? (int)N : def; }
+    // Integers from untrusted files: anything that is not a finite number in
+    // range yields `def` (a plain cast of an out-of-range double is UB).
+    int Int(int def = -1) const { return T == Type::Number && N >= (double)INT_MIN && N <= (double)INT_MAX ? (int)N : def; }
+    // A byte count / offset / element count: non-negative and below 2^53.
+    // Returns false for anything else so callers can reject the file.
+    bool ToSize(size_t& out, size_t def = 0) const {
+        if (T == Type::Null) { out = def; return true; }
+        if (T != Type::Number || !(N >= 0.0 && N <= 9007199254740992.0)) return false;
+        out = (size_t)N;
+        return true;
+    }
 };
+
+int HexDigit(char h) {
+    if (h >= '0' && h <= '9') return h - '0';
+    if (h >= 'a' && h <= 'f') return h - 'a' + 10;
+    if (h >= 'A' && h <= 'F') return h - 'A' + 10;
+    return -1;
+}
 
 class JsonParser {
 public:
@@ -68,7 +87,7 @@ private:
     bool Number(Json& v) {
         char buf[64];
         size_t n = 0;
-        while (p < e && n < sizeof(buf) - 1 && (std::strchr("+-0123456789.eE", *p) != nullptr)) buf[n++] = *p++;
+        while (p < e && n < sizeof(buf) - 1 && *p != '\0' && std::strchr("+-0123456789.eE", *p) != nullptr) buf[n++] = *p++;
         if (n == 0) return Fail("invalid JSON value");
         buf[n] = 0;
         v.T = Json::Type::Number;
@@ -78,6 +97,12 @@ private:
     bool String(std::string& s) {
         ++p;   // opening quote
         while (p < e && *p != '"') {
+            // Copy the run up to the next quote or escape in one go (data URIs
+            // can be many megabytes long).
+            const char* run = p;
+            while (p < e && *p != '"' && *p != '\\') ++p;
+            s.append(run, (size_t)(p - run));
+            if (p >= e || *p == '"') break;
             if (*p == '\\' && p + 1 < e) {
                 ++p;
                 switch (*p) {
@@ -88,7 +113,12 @@ private:
                     case 'f': s += '\f'; break;
                     case 'u': {
                         if (e - p < 5) return Fail("bad \\u escape");
-                        const unsigned cp = (unsigned)std::strtoul(std::string(p + 1, 4).c_str(), nullptr, 16);
+                        unsigned cp = 0;
+                        for (int k = 1; k <= 4; ++k) {
+                            const int d = HexDigit(p[k]);
+                            if (d < 0) return Fail("bad \\u escape");
+                            cp = cp * 16 + (unsigned)d;
+                        }
                         if (cp < 0x80) s += (char)cp;
                         else if (cp < 0x800) { s += (char)(0xC0 | (cp >> 6)); s += (char)(0x80 | (cp & 0x3F)); }
                         else { s += (char)(0xE0 | (cp >> 12)); s += (char)(0x80 | ((cp >> 6) & 0x3F)); s += (char)(0x80 | (cp & 0x3F)); }
@@ -99,7 +129,7 @@ private:
                 }
                 ++p;
             } else {
-                s += *p++;
+                return Fail("unterminated JSON string");
             }
         }
         if (p >= e) return Fail("unterminated JSON string");
@@ -147,21 +177,11 @@ private:
 // =============================================================================
 // helpers
 // =============================================================================
-bool ReadFile(const std::string& path, std::vector<unsigned char>& out) {
-    std::ifstream in(path, std::ios::binary);
-    if (!in) return false;
-    in.seekg(0, std::ios::end);
-    const std::streamoff size = in.tellg();
-    if (size < 0) return false;
-    in.seekg(0, std::ios::beg);
-    out.resize((size_t)size);
-    return size == 0 || (bool)in.read(reinterpret_cast<char*>(out.data()), size);
-}
-
 u32 ReadU32(const unsigned char* d) { return (u32)d[0] | ((u32)d[1] << 8) | ((u32)d[2] << 16) | ((u32)d[3] << 24); }
 
-std::vector<unsigned char> DecodeBase64(const std::string& s) {
+std::vector<unsigned char> DecodeBase64(std::string_view s) {
     std::vector<unsigned char> out;
+    out.reserve(s.size() / 4 * 3 + 3);
     u32 acc = 0;
     int bits = 0;
     for (char c : s) {
@@ -226,6 +246,11 @@ struct Accessor {
     }
 };
 
+// Output caps: a malformed or hostile file (one big mesh instanced by
+// thousands of nodes) must not be able to exhaust memory.
+constexpr size_t MaxVertices = size_t(1) << 24;   // 16M vertices (~600 MB)
+constexpr size_t MaxIndices  = size_t(3) << 24;
+
 int ComponentCount(const std::string& type) {
     if (type == "SCALAR") return 1;
     if (type == "VEC2") return 2;
@@ -271,7 +296,7 @@ std::optional<MeshData> Parse(const std::vector<unsigned char>& data, const std:
     Json doc;
     JsonParser parser(jsonBegin, jsonEnd);
     if (!parser.Parse(doc)) return fail("invalid glTF JSON: " + parser.Error);
-    if (doc["asset"]["version"].S.rfind("2", 0) != 0) return fail("only glTF 2.0 is supported");
+    if (doc["asset"]["version"].S.empty() || doc["asset"]["version"].S[0] != '2') return fail("only glTF 2.0 is supported");
 
     // ---- buffers ----
     for (size_t i = 0; i < doc["buffers"].Size(); ++i) {
@@ -284,40 +309,62 @@ std::optional<MeshData> Parse(const std::vector<unsigned char>& data, const std:
         } else if (uri.rfind("data:", 0) == 0) {
             const size_t comma = uri.find(',');
             if (comma == std::string::npos) return fail("bad data URI");
-            bytes = DecodeBase64(uri.substr(comma + 1));
+            bytes = DecodeBase64(std::string_view(uri).substr(comma + 1));
         } else {
-            std::string file = uri;
-            // %20 etc. in URIs
+            // Percent-decode (%20 etc.).
             std::string decoded;
-            for (size_t k = 0; k < file.size(); ++k) {
-                if (file[k] == '%' && k + 2 < file.size()) { decoded += (char)std::strtol(file.substr(k + 1, 2).c_str(), nullptr, 16); k += 2; }
-                else decoded += file[k];
+            decoded.reserve(uri.size());
+            for (size_t k = 0; k < uri.size(); ++k) {
+                const int hi = k + 2 < uri.size() && uri[k] == '%' ? HexDigit(uri[k + 1]) : -1;
+                const int lo = hi >= 0 ? HexDigit(uri[k + 2]) : -1;
+                if (lo >= 0) { decoded += (char)(hi * 16 + lo); k += 2; }
+                else decoded += uri[k];
             }
-            if (!ReadFile((std::filesystem::path(baseDir) / decoded).string(), bytes)) return fail("cannot read buffer " + decoded);
+            // Only files next to the model: no absolute paths or other URI schemes.
+            if (decoded.find("://") != std::string::npos || std::filesystem::path(decoded).has_root_path())
+                return fail("unsupported buffer URI " + decoded);
+            auto file = FileSystem::ReadBinary((std::filesystem::path(baseDir) / decoded).string());
+            if (!file) return fail("cannot read buffer " + decoded);
+            bytes = std::move(*file);
         }
-        const size_t need = (size_t)b["byteLength"].Num(0);
+        size_t need = 0;
+        if (!b["byteLength"].ToSize(need)) return fail("buffer " + std::to_string(i) + " has an invalid byteLength");
         if (bytes.size() < need) return fail("buffer " + std::to_string(i) + " is too short");
         buffers.push_back(std::move(bytes));
     }
 
+    // Resolves an accessor and proves that every element it describes lies
+    // inside its buffer view and buffer. All arithmetic is overflow-checked:
+    // the numbers come straight from the (untrusted) file.
     auto accessor = [&](int index, Accessor& out) -> bool {
+        if (index < 0) return false;
         const Json& a = doc["accessors"][(size_t)index];
-        if (a.T != Json::Type::Object) return false;
-        out.Count = (size_t)a["count"].Num(0);
+        if (a.T != Json::Type::Object || !a.Has("bufferView")) return false;   // sparse-only accessors not supported
+        const int viewIndex = a["bufferView"].Int();
+        if (viewIndex < 0) return false;
+        const Json& view = doc["bufferViews"][(size_t)viewIndex];
+        if (view.T != Json::Type::Object) return false;
+        const int buffer = view["buffer"].Int();
+        if (buffer < 0 || buffer >= (int)buffers.size()) return false;
+
         out.ComponentType = a["componentType"].Int(0);
         out.Components = ComponentCount(a["type"].S);
         out.Normalized = a["normalized"].B;
-        if (!a.Has("bufferView")) return false;   // sparse-only accessors not supported
-        const Json& view = doc["bufferViews"][(size_t)a["bufferView"].Int(0)];
-        const int buffer = view["buffer"].Int(0);
-        if (buffer < 0 || buffer >= (int)buffers.size()) return false;
+        size_t viewOffset = 0, viewLength = 0, accOffset = 0, stride = 0;
+        if (!a["count"].ToSize(out.Count) || !view["byteOffset"].ToSize(viewOffset) || !view["byteLength"].ToSize(viewLength) ||
+            !a["byteOffset"].ToSize(accOffset) || !view["byteStride"].ToSize(stride))
+            return false;
         const size_t elem = (size_t)ComponentSize(out.ComponentType) * (size_t)out.Components;
-        out.Stride = view.Has("byteStride") ? (size_t)view["byteStride"].Num(0) : elem;
-        const size_t offset = (size_t)view["byteOffset"].Num(0) + (size_t)a["byteOffset"].Num(0);
-        const size_t viewEnd = (size_t)view["byteOffset"].Num(0) + (size_t)view["byteLength"].Num(0);
         if (out.Count == 0 || elem == 0) return false;
-        if (offset + (out.Count - 1) * out.Stride + elem > std::min(viewEnd, buffers[buffer].size())) return false;
-        out.Data = buffers[buffer].data() + offset;
+        out.Stride = stride == 0 ? elem : stride;
+        if (out.Stride < elem) return false;   // elements may not overlap
+
+        const size_t bufferSize = buffers[(size_t)buffer].size();
+        if (viewOffset > bufferSize || viewLength > bufferSize - viewOffset) return false;   // view inside the buffer
+        if (accOffset > viewLength || elem > viewLength - accOffset) return false;           // first element inside the view
+        const size_t room = viewLength - accOffset - elem;                                   // bytes after the first element
+        if (out.Count - 1 > room / out.Stride) return false;                                 // last element inside the view
+        out.Data = buffers[(size_t)buffer].data() + viewOffset + accOffset;
         return true;
     };
 
@@ -341,19 +388,26 @@ std::optional<MeshData> Parse(const std::vector<unsigned char>& data, const std:
     double roughSum = 0.0, metalSum = 0.0, weight = 0.0;
     bool anyNormalsMissing = false;
     auto emitMesh = [&](int meshIndex, const Mat4& world) -> bool {
+        if (meshIndex < 0) return false;
         const Json& mesh = doc["meshes"][(size_t)meshIndex];
-        const Mat4 normalMat = Transpose(Inverse(world));
         const Vec3 c0 = world.TransformDirection({1, 0, 0}), c1 = world.TransformDirection({0, 1, 0}), c2 = world.TransformDirection({0, 0, 1});
-        const bool flip = Dot(c0, Cross(c1, c2)) < 0.0f;   // mirrored nodes reverse winding
+        const float det = Dot(c0, Cross(c1, c2));
+        const bool flip = det < 0.0f;   // mirrored nodes reverse winding
+        // Normals use the inverse transpose; a degenerate (zero-scale) node
+        // has none, so fall back to the matrix itself instead of NaNs.
+        const Mat4 normalMat = std::abs(det) > 1e-12f ? Transpose(Inverse(world)) : world;
         for (size_t pi = 0; pi < mesh["primitives"].Size(); ++pi) {
             const Json& prim = mesh["primitives"][pi];
             if (prim["mode"].Int(4) != 4) continue;   // triangles only
             const Json& attrs = prim["attributes"];
             Accessor pos, nrm, uv, col, idx;
             if (!attrs.Has("POSITION") || !accessor(attrs["POSITION"].Int(), pos) || pos.Components != 3) return false;
-            const bool hasN = attrs.Has("NORMAL") && accessor(attrs["NORMAL"].Int(), nrm) && nrm.Count == pos.Count;
-            const bool hasUV = attrs.Has("TEXCOORD_0") && accessor(attrs["TEXCOORD_0"].Int(), uv) && uv.Count == pos.Count;
-            const bool hasC = attrs.Has("COLOR_0") && accessor(attrs["COLOR_0"].Int(), col) && col.Count == pos.Count;
+            // Optional attributes are used only when their shape matches what is
+            // read below (Get() reads components 0..n-1 of each element).
+            const bool hasN = attrs.Has("NORMAL") && accessor(attrs["NORMAL"].Int(), nrm) && nrm.Count == pos.Count && nrm.Components == 3;
+            const bool hasUV = attrs.Has("TEXCOORD_0") && accessor(attrs["TEXCOORD_0"].Int(), uv) && uv.Count == pos.Count && uv.Components == 2;
+            const bool hasC = attrs.Has("COLOR_0") && accessor(attrs["COLOR_0"].Int(), col) && col.Count == pos.Count &&
+                              (col.Components == 3 || col.Components == 4);
             Mat material;
             if (prim.Has("material") && prim["material"].Int() >= 0 && prim["material"].Int() < (int)materials.size())
                 material = materials[(size_t)prim["material"].Int()];
@@ -362,7 +416,8 @@ std::optional<MeshData> Parse(const std::vector<unsigned char>& data, const std:
             for (int c = 0; c < 3; ++c) base[c] = std::pow(std::max(base[c], 0.0f), 1.0f / 2.2f);
 
             const u32 first = (u32)out.Vertices.size();
-            if (out.Vertices.size() + pos.Count > 0xFFFFFFF0u) return false;
+            if (pos.Count > MaxVertices - out.Vertices.size()) return false;   // too big (see MaxVertices)
+            out.Vertices.reserve(out.Vertices.size() + pos.Count);
             for (size_t v = 0; v < pos.Count; ++v) {
                 Vertex vert;
                 vert.Position = world.TransformPoint({pos.Get(v, 0), pos.Get(v, 1), pos.Get(v, 2)});
@@ -379,7 +434,9 @@ std::optional<MeshData> Parse(const std::vector<unsigned char>& data, const std:
             }
             const size_t start = out.Indices.size();
             if (prim.Has("indices")) {
-                if (!accessor(prim["indices"].Int(), idx)) return false;
+                if (!accessor(prim["indices"].Int(), idx) || idx.Components != 1) return false;
+                if (idx.Count > MaxIndices - out.Indices.size()) return false;
+                out.Indices.reserve(out.Indices.size() + idx.Count - idx.Count % 3);
                 for (size_t k = 0; k + 2 < idx.Count; k += 3) {
                     u32 a = idx.Index(k), b = idx.Index(k + 1), c = idx.Index(k + 2);
                     if (a >= pos.Count || b >= pos.Count || c >= pos.Count) return false;
@@ -387,6 +444,7 @@ std::optional<MeshData> Parse(const std::vector<unsigned char>& data, const std:
                     out.Indices.insert(out.Indices.end(), {first + a, first + b, first + c});
                 }
             } else {
+                if (pos.Count > MaxIndices - out.Indices.size()) return false;
                 for (u32 k = 0; k + 2 < (u32)pos.Count; k += 3) {
                     if (flip) out.Indices.insert(out.Indices.end(), {first + k, first + k + 2, first + k + 1});
                     else out.Indices.insert(out.Indices.end(), {first + k, first + k + 1, first + k + 2});
@@ -437,13 +495,14 @@ std::optional<MeshData> Parse(const std::vector<unsigned char>& data, const std:
 }
 
 std::optional<MeshData> Load(const std::string& path, Info* info) {
-    std::vector<unsigned char> data;
-    if (!ReadFile(path, data)) {
+    const auto data = FileSystem::ReadBinary(path);
+    if (!data) {
         if (info) info->Error = "cannot open " + path;
+        LAPIS_ERROR("glTF: cannot open {}", path);
         return std::nullopt;
     }
     Info local;
-    auto mesh = Parse(data, std::filesystem::path(path).parent_path().string(), info ? info : &local);
+    auto mesh = Parse(*data, std::filesystem::path(path).parent_path().string(), info ? info : &local);
     if (!mesh) LAPIS_ERROR("glTF: {}: {}", path, (info ? info : &local)->Error);
     return mesh;
 }

@@ -274,8 +274,8 @@ void EditorApp::DrawRibbon(UIContext& ui) {
             if (btn(Icon::Script, "Script", false, "New Luau script (attached to the selection)", hasProject)) NewScript(false);
             group(g, "Insert");
             g = x;
-            if (btn(Icon::Undo, "Undo", false, "Undo (Ctrl+Z)", edit && !m_UndoStack.empty())) Undo();
-            if (btn(Icon::Redo, "Redo", false, "Redo (Ctrl+Y)", edit && !m_RedoStack.empty())) Redo();
+            if (btn(Icon::Undo, "Undo", false, "Undo (Ctrl+Z)", edit && m_History.CanUndo())) Undo();
+            if (btn(Icon::Redo, "Redo", false, "Redo (Ctrl+Y)", edit && m_History.CanRedo())) Redo();
             if (btn(Icon::Group, "Group", false, "Group the selection under a new object (Ctrl+G)", edit && sel)) GroupSelected();
             group(g, "Edit");
             test();
@@ -421,7 +421,7 @@ void EditorApp::DrawViewportChrome(UIContext& ui) {
     if (m_Playing) r.RectOutline(m_Viewport.x, m_Viewport.y, m_Viewport.z, m_Viewport.w, {0.2f, 0.8f, 0.35f, 1.0f}, 2.0f);
     if (m_Settings.ShowStats) {
         const RenderStats& s = GetRenderer().GetStats();
-        const std::string text = Format("{} FPS   {} draws   {} tris   {} objects", (int)(GetTime().FPS + 0.5f), s.DrawCalls,
+        const std::string text = Format("{} FPS   {} draws   {} tris   {} objects", std::lround(GetTime().FPS), s.DrawCalls,
                                         s.Triangles, GetScene()->EntityCount());
         const float tw = r.TextWidth(text, 0.9f);
         const float sx = m_Viewport.x + m_Viewport.z - tw - 18, sy = m_Viewport.y + 8;
@@ -451,7 +451,7 @@ void EditorApp::DrawStatusBar(UIContext& ui) {
     r.Text(10, y + (h - r.LineHeight(0.9f)) * 0.5f, left, {1, 1, 1, 0.95f}, 0.9f);
 
     const RHI::DeviceInfo& info = GetDevice().GetInfo();
-    std::string right = Format("Lapis {}   |   {}   |   {} FPS", EngineVersion, RHI::APIName(info.Api), (int)(GetTime().FPS + 0.5f));
+    std::string right = Format("Lapis {}   |   {}   |   {} FPS", EngineVersion, RHI::APIName(info.Api), std::lround(GetTime().FPS));
     float rx = w - r.TextWidth(right, 0.9f) - 10;
     r.Text(rx, y + (h - r.LineHeight(0.9f)) * 0.5f, right, {1, 1, 1, 0.9f}, 0.9f);
     size_t warns, errors;

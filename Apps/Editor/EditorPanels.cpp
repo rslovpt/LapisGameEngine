@@ -17,9 +17,22 @@ namespace {
     constexpr float RowH = 22.0f;
     constexpr float DockHeader = 26.0f;
 
-    std::string Lower(std::string s) {
-        for (char& c : s) c = (char)std::tolower((unsigned char)c);
-        return s;
+    // Case-insensitive substring test without allocating.
+    bool ContainsNoCase(std::string_view text, std::string_view needle) {
+        if (needle.empty()) return true;
+        const auto it = std::search(text.begin(), text.end(), needle.begin(), needle.end(), [](char a, char b) {
+            return std::tolower((unsigned char)a) == std::tolower((unsigned char)b);
+        });
+        return it != text.end();
+    }
+
+    Icon ModelIcon(std::string_view name) {
+        auto has = [&](std::string_view word) { return ContainsNoCase(name, word); };
+        if (has("tree") || has("bush") || has("grass")) return Icon::Tree;
+        if (has("house") || has("hut") || has("cabin")) return Icon::House;
+        if (has("rock") || has("stone")) return Icon::Terrain;
+        if (has("crate") || has("barrel") || has("box")) return Icon::Crate;
+        return Icon::Model;
     }
 
     // Roblox-style quick colors (sRGB 0..1).
@@ -59,12 +72,33 @@ std::string EditorApp::EntityType(Entity e) const {
     return "Folder";
 }
 
+// The option list for a combo, with `current` appended when it isn't one of
+// the options (a missing file). Only that rare case copies the list.
+const std::vector<std::string>& EditorApp::OptionsWith(const std::vector<std::string>& options, const std::string& current, int& index) {
+    const auto it = std::find(options.begin(), options.end(), current);
+    if (it != options.end()) { index = (int)(it - options.begin()); return options; }
+    m_ComboScratch = options;
+    m_ComboScratch.push_back(current);
+    index = (int)m_ComboScratch.size() - 1;
+    return m_ComboScratch;
+}
+
 void EditorApp::RefreshProjectFiles(bool force) {
     const double now = GetTime().TotalTime;
     if (!force && now - m_FileScanTime < 2.0) return;
     m_FileScanTime = now;
     m_ModelFiles = ProjectFiles("Models", {".obj", ".glb", ".gltf"});
+    m_ModelNames.clear();
+    m_ModelIcons.clear();
+    for (const std::string& m : m_ModelFiles) {
+        m_ModelNames.push_back(fs::path(m).stem().string());
+        m_ModelIcons.push_back(ModelIcon(m_ModelNames.back()));
+    }
     m_TextureFiles = ProjectFiles("Textures", {".tga", ".bmp", ".png", ".jpg"});
+    m_MeshOptions = {"Cube", "Sphere", "Plane"};
+    m_MeshOptions.insert(m_MeshOptions.end(), m_ModelFiles.begin(), m_ModelFiles.end());
+    m_TextureOptions = {"None", "Checker", "White"};
+    m_TextureOptions.insert(m_TextureOptions.end(), m_TextureFiles.begin(), m_TextureFiles.end());
     m_SceneFiles = ProjectFiles("Scenes", {".scene"});
     m_ScriptFiles = ProjectFiles("Scripts", {".luau", ".py"});
 }
@@ -86,38 +120,47 @@ void EditorApp::DrawExplorer(UIContext& ui, float x, float y, float w, float h) 
     cy += 30;
     const float listY = cy, listH = std::max(0.0f, y + h - cy - 2);
 
-    // Rows: Workspace, the entity tree (children grouped by parent index), Lighting.
-    struct Row { EntityID Id; int Depth; bool HasChildren; int Kind; };   // Kind: 0 entity, 1 workspace, 2 lighting
-    std::vector<Row> rows;
-    rows.push_back({{}, 0, true, 1});
-    const std::string filter = Lower(m_ExplorerFilter);
-    if (!filter.empty()) {
+    // Rows: Workspace, the entity tree, Lighting. Built into reused member
+    // vectors every frame (no allocations once warm).
+    auto& rows = m_ExplorerRows;
+    rows.clear();
+    rows.push_back({{}, 0, true, ExplorerRow::Workspace});
+    if (!m_ExplorerFilter.empty()) {
         reg.EachEntity([&](EntityID id) {
-            if (Lower(scene.GetEntity(id).GetName()).find(filter) != std::string::npos) rows.push_back({id, 1, false, 0});
+            if (ContainsNoCase(reg.Get<NameComponent>(id).Name, m_ExplorerFilter)) rows.push_back({id, 1, false, ExplorerRow::Object});
         });
-    } else {
-        std::vector<std::vector<EntityID>> children;
-        std::vector<EntityID> roots;
+    } else if (!m_Collapsed.count(0xFFFFFFFFu)) {
+        // Children lists in compressed form (CSR): m_TreeFirst[p]..m_TreeFirst[p+1]
+        // indexes m_TreeChildren for the entity with index p.
+        u32 slots = 0;
+        reg.EachEntity([&](EntityID id) { slots = std::max(slots, id.Index + 1); });
+        m_TreeFirst.assign((size_t)slots + 1, 0);
+        m_TreeRoots.clear();
         reg.EachEntity([&](EntityID id) {
             const EntityID parent = reg.Get<TransformComponent>(id).Parent;
-            if (parent.IsNull() || !reg.IsValid(parent)) { roots.push_back(id); return; }
-            if (children.size() <= parent.Index) children.resize(parent.Index + 1);
-            children[parent.Index].push_back(id);
+            if (parent.IsNull() || !reg.IsValid(parent)) m_TreeRoots.push_back(id);
+            else ++m_TreeFirst[parent.Index + 1];
         });
-        auto kids = [&](EntityID id) -> const std::vector<EntityID>* {
-            return id.Index < children.size() && !children[id.Index].empty() ? &children[id.Index] : nullptr;
-        };
-        if (!m_Collapsed.count(0xFFFFFFFFu)) {
-            std::function<void(EntityID, int)> visit = [&](EntityID id, int depth) {
-                const auto* c = kids(id);
-                rows.push_back({id, depth, c != nullptr, 0});
-                if (c && !m_Collapsed.count(id.Index) && depth < 64)
-                    for (EntityID child : *c) visit(child, depth + 1);
-            };
-            for (EntityID id : roots) visit(id, 1);
+        for (u32 i = 0; i < slots; ++i) m_TreeFirst[i + 1] += m_TreeFirst[i];
+        m_TreeChildren.resize(m_TreeFirst[slots]);
+        m_TreeCursor.assign(m_TreeFirst.begin(), m_TreeFirst.end() - 1);
+        reg.EachEntity([&](EntityID id) {
+            const EntityID parent = reg.Get<TransformComponent>(id).Parent;
+            if (!parent.IsNull() && reg.IsValid(parent)) m_TreeChildren[m_TreeCursor[parent.Index]++] = id;
+        });
+        // Depth-first walk with an explicit stack (deep hierarchies can't overflow the call stack).
+        m_TreeStack.clear();
+        for (auto it = m_TreeRoots.rbegin(); it != m_TreeRoots.rend(); ++it) m_TreeStack.push_back({*it, 1});
+        while (!m_TreeStack.empty()) {
+            const auto [id, depth] = m_TreeStack.back();
+            m_TreeStack.pop_back();
+            const u32 begin = m_TreeFirst[id.Index], end = m_TreeFirst[id.Index + 1];
+            rows.push_back({id, (u16)depth, end > begin, ExplorerRow::Object});
+            if (end > begin && !m_Collapsed.count(id.Index) && depth < 64)
+                for (u32 c = end; c-- > begin;) m_TreeStack.push_back({m_TreeChildren[c], depth + 1});
         }
     }
-    rows.push_back({{}, 0, false, 2});
+    rows.push_back({{}, 0, false, ExplorerRow::Lighting});
 
     // Scroll
     const float content = rows.size() * RowH + 4;
@@ -125,16 +168,15 @@ void EditorApp::DrawExplorer(UIContext& ui, float x, float y, float w, float h) 
     if (ui.IsHovered(x, listY, w, listH)) m_ExplorerScroll -= Input::GetScrollDelta() * RowH * 3;
     m_ExplorerScroll = Clamp(m_ExplorerScroll, 0.0f, maxScroll);
     // Keep the selection visible when it changes from the viewport.
-    static EntityID lastSelected;
-    if (m_Selected != lastSelected && m_Selected) {
+    if (m_Selected != m_ExplorerLastSelected && m_Selected) {
         for (size_t i = 0; i < rows.size(); ++i) {
-            if (rows[i].Kind != 0 || rows[i].Id != m_Selected) continue;
+            if (rows[i].Kind != ExplorerRow::Object || rows[i].Id != m_Selected) continue;
             const float top = i * RowH;
             if (top < m_ExplorerScroll) m_ExplorerScroll = top;
             if (top + RowH > m_ExplorerScroll + listH) m_ExplorerScroll = top + RowH - listH;
         }
     }
-    lastSelected = m_Selected;
+    m_ExplorerLastSelected = m_Selected;
 
     r.PushClip(x, listY, w, listH);
     const Vec2 mouse = ui.MousePos();
@@ -142,19 +184,19 @@ void EditorApp::DrawExplorer(UIContext& ui, float x, float y, float w, float h) 
     const int last = std::min((int)rows.size(), first + (int)(listH / RowH) + 2);
     int dropRow = -1;
     for (int i = first; i < last; ++i) {
-        const Row& row = rows[i];
+        const ExplorerRow& row = rows[i];
         const float ry = listY + 2 + i * RowH - m_ExplorerScroll;
         const float indent = 22.0f + row.Depth * 16.0f;
         const bool hovered = ui.IsHovered(x, ry, w, RowH);
-        Entity e = row.Kind == 0 ? scene.GetEntity(row.Id) : Entity();
-        const bool selected = (row.Kind == 0 && row.Id == m_Selected) || (row.Kind == 2 && m_LightingSelected);
+        Entity e = row.Kind == ExplorerRow::Object ? scene.GetEntity(row.Id) : Entity();
+        const bool selected = (row.Kind == ExplorerRow::Object && row.Id == m_Selected) || (row.Kind == ExplorerRow::Lighting && m_LightingSelected);
         if (i % 2 == 1) r.Rect(x, ry, w, RowH, {1, 1, 1, 0.015f});
         if (selected) r.Rect(x + 2, ry, w - 4, RowH, ui.Style.Selection, 3);
         else if (hovered) r.Rect(x + 2, ry, w - 4, RowH, ui.Style.HoverFill, 3);
 
         // expand arrow
-        if (row.HasChildren && filter.empty()) {
-            const u32 key = row.Kind == 1 ? 0xFFFFFFFFu : row.Id.Index;
+        if (row.HasChildren && m_ExplorerFilter.empty()) {
+            const u32 key = row.Kind == ExplorerRow::Workspace ? 0xFFFFFFFFu : row.Id.Index;
             const bool collapsed = m_Collapsed.count(key) > 0;
             r.IconImage(collapsed ? Icon::ArrowRight : Icon::ArrowDown, x + indent - 14, ry + 5, 12);
             if (ui.IsClicked(x + indent - 16, ry, 16, RowH)) {
@@ -162,12 +204,13 @@ void EditorApp::DrawExplorer(UIContext& ui, float x, float y, float w, float h) 
                 continue;
             }
         }
-        const Icon icon = row.Kind == 1 ? Icon::Workspace : row.Kind == 2 ? Icon::Sun : EntityIcon(e);
+        const Icon icon = row.Kind == ExplorerRow::Workspace ? Icon::Workspace : row.Kind == ExplorerRow::Lighting ? Icon::Sun : EntityIcon(e);
         r.IconImage(icon, x + indent, ry + 3, 16);
         const float tx = x + indent + 22;
-        const std::string name = row.Kind == 1 ? "Workspace" : row.Kind == 2 ? "Lighting" : e.GetName();
+        const std::string_view name = row.Kind == ExplorerRow::Workspace ? std::string_view("Workspace")
+                                    : row.Kind == ExplorerRow::Lighting ? std::string_view("Lighting") : std::string_view(e.GetName());
 
-        if (row.Kind == 0 && m_RenameEntity == row.Id) {
+        if (row.Kind == ExplorerRow::Object && m_RenameEntity == row.Id) {
             const std::string id = "rename_entity";
             if (!ui.IsActive(id)) ui.SetFocus(id, m_RenameText);
             if (ui.InputText(id, m_RenameText, tx - 3, ry + 1, w - (tx - x) - 6, RowH - 2)) {
@@ -178,20 +221,20 @@ void EditorApp::DrawExplorer(UIContext& ui, float x, float y, float w, float h) 
             }
         } else {
             r.Text(tx, ry + (RowH - r.LineHeight()) * 0.5f, name, selected ? Vec4(1, 1, 1, 1) : ui.Style.Text);
-            if (row.Kind == 0) {
+            if (row.Kind == ExplorerRow::Object) {
                 if (auto* sc = e.TryGet<LuauScriptComponent>(); sc && e.Has<MeshRendererComponent>())
                     r.IconImage(Python::IsPythonScript(sc->ScriptPath) ? Icon::PythonScript : Icon::Script, tx + r.TextWidth(name) + 6, ry + 4, 14, {1, 1, 1, 0.8f});
             }
         }
 
         if (!hovered) continue;
-        if (m_Dragging && row.Kind != 2) dropRow = i;
+        if (m_Dragging && row.Kind != ExplorerRow::Lighting) dropRow = i;
         if (ui.MousePressed()) {
-            if (row.Kind == 0) {
+            if (row.Kind == ExplorerRow::Object) {
                 Select(row.Id);
                 if (ui.IsDoubleClicked(x, ry, w, RowH) && !m_Playing) { m_RenameEntity = row.Id; m_RenameText = e.GetName(); }
                 else { m_DragEntity = row.Id; m_DragStart = mouse; m_Dragging = false; }
-            } else if (row.Kind == 2) {
+            } else if (row.Kind == ExplorerRow::Lighting) {
                 m_Selected = {};
                 m_LightingSelected = true;
             } else {
@@ -199,7 +242,7 @@ void EditorApp::DrawExplorer(UIContext& ui, float x, float y, float w, float h) 
                 m_LightingSelected = false;
             }
         }
-        if (row.Kind == 0 && ui.IsRightClicked(x, ry, w, RowH)) {
+        if (row.Kind == ExplorerRow::Object && ui.IsRightClicked(x, ry, w, RowH)) {
             Select(row.Id);
             m_ContextEntity = row.Id;
             ui.OpenPopup("entity");
@@ -222,7 +265,7 @@ void EditorApp::DrawExplorer(UIContext& ui, float x, float y, float w, float h) 
     if (!ui.MouseDown()) {
         if (m_Dragging && dropRow >= 0) {
             Entity child = scene.GetEntity(m_DragEntity);
-            Entity parent = rows[dropRow].Kind == 0 ? scene.GetEntity(rows[dropRow].Id) : Entity();
+            Entity parent = rows[dropRow].Kind == ExplorerRow::Object ? scene.GetEntity(rows[dropRow].Id) : Entity();
             if (child && (!parent || parent.GetID() != child.GetID()) && child.Transform().Parent != (parent ? parent.GetID() : EntityID())) {
                 RecordUndo();
                 Reparent(child, parent);
@@ -407,12 +450,12 @@ void EditorApp::DrawProperties(UIContext& ui, float x, float y, float w, float h
             bool remove = false;
             if (category("Appearance", Icon::Material, &remove)) {
                 RefreshProjectFiles();
-                std::vector<std::string> meshes = {"Cube", "Sphere", "Plane"};
-                for (const auto& m : m_ModelFiles) meshes.push_back(m);
                 int mi = 0;
-                for (int i = 0; i < (int)meshes.size(); ++i) if (meshes[i] == mr->MeshName) mi = i;
-                if (std::find(meshes.begin(), meshes.end(), mr->MeshName) == meshes.end()) { meshes.push_back(mr->MeshName); mi = (int)meshes.size() - 1; }
-                if (comboRow("Mesh", "prop_mesh", mi, meshes, mi)) { mr->MeshName = meshes[mi]; mr->MeshAsset = scene.GetAssets().GetMesh(mr->MeshName); }
+                const std::vector<std::string>& meshes = OptionsWith(m_MeshOptions, mr->MeshName, mi);
+                if (comboRow("Mesh", "prop_mesh", mi, meshes, mi)) {
+                    mr->MeshName = meshes[mi];
+                    mr->MeshAsset = scene.GetAssets().GetMesh(mr->MeshName);
+                }
 
                 Vec3 c;
                 if (colorRow("Color", "tint", Vec3(mr->Tint.x, mr->Tint.y, mr->Tint.z), 1, c)) mr->Tint = {c.x, c.y, c.z, mr->Tint.w};
@@ -427,12 +470,9 @@ void EditorApp::DrawProperties(UIContext& ui, float x, float y, float w, float h
                     float f;
                     if (floatRow("Roughness", "rough", mat.Roughness, 0.005f, "%.2f", 0.0f, 1.0f, f)) { ownMaterial(); mr->MaterialAsset->Roughness = f; }
                     if (floatRow("Metallic", "metal", mr->MaterialAsset->Metallic, 0.005f, "%.2f", 0.0f, 1.0f, f)) { ownMaterial(); mr->MaterialAsset->Metallic = f; }
-                    std::vector<std::string> textures = {"None", "Checker", "White"};
-                    for (const auto& tex : m_TextureFiles) textures.push_back(tex);
-                    const std::string cur = mr->MaterialAsset->AlbedoMap ? mr->MaterialAsset->AlbedoMap->GetPath() : "";
+                    const std::string& cur = mr->MaterialAsset->AlbedoMap ? mr->MaterialAsset->AlbedoMap->GetPath() : m_TextureOptions[0];
                     int ti = 0;
-                    for (int i = 1; i < (int)textures.size(); ++i) if (textures[i] == cur) ti = i;
-                    if (!cur.empty() && ti == 0) { textures.push_back(cur); ti = (int)textures.size() - 1; }
+                    const std::vector<std::string>& textures = OptionsWith(m_TextureOptions, cur.empty() ? m_TextureOptions[0] : cur, ti);
                     if (comboRow("Texture", "prop_tex", ti, textures, ti)) {
                         ownMaterial();
                         mr->MaterialAsset->AlbedoMap = ti == 0 ? nullptr : scene.GetAssets().GetTexture(textures[ti]);
@@ -544,10 +584,8 @@ void EditorApp::DrawProperties(UIContext& ui, float x, float y, float w, float h
             const bool py = Python::IsPythonScript(sc->ScriptPath);
             if (category(py ? "Python Script" : "Luau Script", py ? Icon::PythonScript : Icon::Script, &remove)) {
                 RefreshProjectFiles();
-                std::vector<std::string> scripts = m_ScriptFiles;
-                int si = -1;
-                for (int i = 0; i < (int)scripts.size(); ++i) if (scripts[i] == sc->ScriptPath) si = i;
-                if (si < 0) { scripts.push_back(sc->ScriptPath); si = (int)scripts.size() - 1; }
+                int si = 0;
+                const std::vector<std::string>& scripts = OptionsWith(m_ScriptFiles, sc->ScriptPath, si);
                 if (comboRow("Source", "script_path", si, scripts, si)) sc->ScriptPath = scripts[si];
                 label("Open");
                 const float bw = (vw - 4) / 2.0f;
@@ -685,14 +723,14 @@ void EditorApp::DrawColorPalette(UIContext& ui) {
     const int cols = 6;
     const int count = (int)(sizeof(kPalette) / sizeof(kPalette[0]));
     const float cell = 26.0f, gap = 4.0f;
-    const float w = cols * (cell + gap) + gap + 4, h = ((count + cols - 1) / cols) * (cell + gap) + gap + 28;
+    const float w = cols * (cell + gap) + gap + 4, h = static_cast<float>((count + cols - 1) / cols) * (cell + gap) + gap + 28;   // whole rows
     const float x = std::min(m_PaletteAnchor.x, ui.Width() - w - 4);
     const float y = std::min(m_PaletteAnchor.y + 2, ui.Height() - h - 4);
     ui.BeginOverlay(x, y, w, h);
     r.Text(x + 8, y + 6, "Pick a color", ui.Style.TextDim, 0.85f);
     bool picked = false;
     for (int i = 0; i < count; ++i) {
-        const float cx = x + gap + 2 + (i % cols) * (cell + gap), cy = y + 26 + (i / cols) * (cell + gap);
+        const float cx = x + gap + 2 + (i % cols) * (cell + gap), cy = y + 26 + static_cast<float>(i / cols) * (cell + gap);
         const Vec3& c = kPalette[i];
         const bool hov = ui.IsHovered(cx, cy, cell, cell);
         r.Rect(cx, cy, cell, cell, {c.x, c.y, c.z, 1}, 4);
@@ -713,6 +751,64 @@ void EditorApp::DrawColorPalette(UIContext& ui) {
 // =============================================================================
 // Toolbox
 // =============================================================================
+namespace {
+    enum class ToolAction : u8 { Part, Sphere, Plane, Crate, Ball, Empty, PointLight, Sun, Camera, SpawnPoint, Trigger, Script };
+    struct ToolItem { Icon Ic; const char* Label; ToolAction Action; };
+    constexpr ToolItem kPartItems[] = {
+        {Icon::Part, "Part", ToolAction::Part},       {Icon::Sphere, "Sphere", ToolAction::Sphere}, {Icon::Terrain, "Plane", ToolAction::Plane},
+        {Icon::Crate, "Crate", ToolAction::Crate},    {Icon::Ball, "Ball", ToolAction::Ball},       {Icon::Folder, "Empty", ToolAction::Empty},
+    };
+    constexpr ToolItem kLightItems[] = {
+        {Icon::Light, "Point Light", ToolAction::PointLight}, {Icon::Sun, "Sun", ToolAction::Sun}, {Icon::Camera, "Camera", ToolAction::Camera},
+    };
+    constexpr ToolItem kGameplayItems[] = {
+        {Icon::Spawn, "Spawn Point", ToolAction::SpawnPoint}, {Icon::Collider, "Trigger", ToolAction::Trigger}, {Icon::Script, "Script", ToolAction::Script},
+    };
+
+    // Longest prefix of `text` that fits in `maxWidth` (with ".." appended when cut).
+    std::string_view FitLabel(UIRenderer& r, std::string_view text, float scale, float maxWidth, bool& cut) {
+        cut = false;
+        if (r.TextWidth(text, scale) <= maxWidth) return text;
+        cut = true;
+        const float dots = r.TextWidth("..", scale);
+        size_t n = text.size();
+        while (n > 1 && r.TextWidth(text.substr(0, n), scale) + dots > maxWidth) --n;
+        return text.substr(0, n);
+    }
+}
+
+void EditorApp::RunToolAction(int action) {
+    switch ((ToolAction)action) {
+        case ToolAction::Part: SpawnPrimitive("Cube", false); break;
+        case ToolAction::Sphere: SpawnPrimitive("Sphere", false); break;
+        case ToolAction::Plane: SpawnPrimitive("Plane", false, "Plane"); break;
+        case ToolAction::Crate: SpawnPrimitive("Cube", true); break;
+        case ToolAction::Ball: SpawnPrimitive("Sphere", true); break;
+        case ToolAction::Empty: SpawnEmpty("Folder"); break;
+        case ToolAction::PointLight: SpawnLight(false); break;
+        case ToolAction::Sun: SpawnLight(true); break;
+        case ToolAction::Camera: SpawnCamera(); break;
+        case ToolAction::SpawnPoint:
+            if (Entity e = SpawnPrimitive("Cube", false, "SpawnPoint")) {
+                e.Transform().Scale = {4, 0.4f, 4};
+                e.Get<MeshRendererComponent>().Tint = {0.4f, 0.42f, 0.46f, 1};
+                e.Add<ColliderComponent>();
+            }
+            break;
+        case ToolAction::Trigger:
+            if (Entity e = SpawnEmpty("Trigger")) {
+                auto& c = e.Add<ColliderComponent>();
+                c.IsTrigger = true;
+                c.HalfExtents = Vec3(2.0f);
+            }
+            break;
+        case ToolAction::Script:
+            SpawnEmpty("ScriptObject");
+            NewScript(false);
+            break;
+    }
+}
+
 void EditorApp::DrawToolbox(UIContext& ui, float x, float y, float w, float h) {
     bool open = true;
     ui.BeginDock("Toolbox", Icon::Toolbox, x, y, w, h, &open);
@@ -729,78 +825,65 @@ void EditorApp::DrawToolbox(UIContext& ui, float x, float y, float w, float h) {
     r.PushClip(x, listY, w, listH);
     cy -= m_ToolboxScroll;
 
-    const std::string filter = Lower(m_ToolboxFilter);
     const bool edit = !m_Playing;
-    struct Item { Icon Ic; std::string Label; std::string Tip; std::function<void()> Action; };
-    auto grid = [&](const std::string& title, const std::vector<Item>& items) {
-        std::vector<const Item*> shown;
-        for (const Item& it : items) if (filter.empty() || Lower(it.Label).find(filter) != std::string::npos) shown.push_back(&it);
-        if (shown.empty()) return;
+    // One grid section. `item(i)` gives {icon, label}; `activate(i)` runs the item.
+    // Filtered indices go into a reused scratch vector (no per-frame allocation).
+    auto grid = [&](std::string_view title, size_t count, auto&& item, auto&& activate) {
+        m_ToolboxShown.clear();
+        for (size_t i = 0; i < count; ++i)
+            if (ContainsNoCase(item(i).second, m_ToolboxFilter)) m_ToolboxShown.push_back((u32)i);
+        if (m_ToolboxShown.empty()) return;
         r.Text(x + 10, cy + 4, title, st.TextDim, 0.85f);
         r.Rect(x + 12 + r.TextWidth(title, 0.85f) + 6, cy + 11, w - r.TextWidth(title, 0.85f) - 36, 1, st.Separator);
         cy += 24;
         const float cell = 70.0f, cellH = 74.0f;
         const int cols = std::max(1, (int)((w - 12) / cell));
         const float cw = (w - 12) / cols;
-        for (size_t i = 0; i < shown.size(); ++i) {
-            const float cx = x + 6 + (i % cols) * cw, ccy = cy + (i / cols) * cellH;
+        for (size_t k = 0; k < m_ToolboxShown.size(); ++k) {
+            const u32 i = m_ToolboxShown[k];
+            const auto [icon, label] = item(i);
+            const float cx = x + 6 + static_cast<float>(k % cols) * cw, ccy = cy + static_cast<float>(k / cols) * cellH;
             const bool hov = edit && ui.IsHovered(cx + 2, ccy, cw - 4, cellH - 4);
             r.Rect(cx + 2, ccy, cw - 4, cellH - 4, hov ? st.HoverFill * Vec4(1, 1, 1, 2.0f) : st.PanelAlt, 6);
             if (hov) r.RectOutline(cx + 2, ccy, cw - 4, cellH - 4, st.Accent * Vec4(1, 1, 1, 0.6f), 1, 6);
-            r.IconImage(shown[i]->Ic, cx + (cw - 36) * 0.5f, ccy + 7, 36, edit ? Vec4(1.0f) : Vec4(1, 1, 1, 0.4f));
-            std::string label = shown[i]->Label;
-            while (label.size() > 3 && r.TextWidth(label, 0.8f) > cw - 8) label = label.substr(0, label.size() - 4) + "..";
-            r.Text(cx + (cw - r.TextWidth(label, 0.8f)) * 0.5f, ccy + cellH - 24, label, st.Text, 0.8f);
+            r.IconImage(icon, cx + (cw - 36) * 0.5f, ccy + 7, 36, edit ? Vec4(1.0f) : Vec4(1, 1, 1, 0.4f));
+            bool cut = false;
+            const std::string_view shown = FitLabel(r, label, 0.8f, cw - 8, cut);
+            const float tw = r.TextWidth(shown, 0.8f) + (cut ? r.TextWidth("..", 0.8f) : 0.0f);
+            const float tx = r.Text(cx + (cw - tw) * 0.5f, ccy + cellH - 24, shown, st.Text, 0.8f);
+            if (cut) r.Text(tx, ccy + cellH - 24, "..", st.Text, 0.8f);
             if (hov) {
                 ui.BlockMouse(cx, ccy, cw, cellH);
-                if (ui.MousePressed()) shown[i]->Action();
+                if (ui.MousePressed()) activate(i);
             }
         }
-        cy += ((shown.size() + cols - 1) / cols) * cellH + 8;
+        cy += static_cast<float>((m_ToolboxShown.size() + cols - 1) / cols) * cellH + 8;   // whole rows
     };
+    auto section = [&](std::string_view title, const auto& items) {
+        grid(title, std::size(items),
+             [&](size_t i) { return std::pair<Icon, std::string_view>(items[i].Ic, items[i].Label); },
+             [&](size_t i) { RunToolAction((int)items[i].Action); });
+    };
+    section("Parts", kPartItems);
+    section("Lighting & Camera", kLightItems);
+    section("Gameplay", kGameplayItems);
 
-    grid("Parts", {
-        {Icon::Part, "Part", "Block", [this] { SpawnPrimitive("Cube", false); }},
-        {Icon::Sphere, "Sphere", "Ball shape", [this] { SpawnPrimitive("Sphere", false); }},
-        {Icon::Terrain, "Plane", "Flat plane", [this] { SpawnPrimitive("Plane", false, "Plane"); }},
-        {Icon::Crate, "Crate", "Physics crate", [this] { SpawnPrimitive("Cube", true); }},
-        {Icon::Ball, "Ball", "Physics ball", [this] { SpawnPrimitive("Sphere", true); }},
-        {Icon::Folder, "Empty", "Empty object", [this] { SpawnEmpty("Folder"); }},
-    });
-    grid("Lighting & Camera", {
-        {Icon::Light, "Point Light", "", [this] { SpawnLight(false); }},
-        {Icon::Sun, "Sun", "", [this] { SpawnLight(true); }},
-        {Icon::Camera, "Camera", "", [this] { SpawnCamera(); }},
-    });
-    grid("Gameplay", {
-        {Icon::Spawn, "Spawn Point", "", [this] { Entity e = SpawnPrimitive("Cube", false, "SpawnPoint"); if (e) { e.Transform().Scale = {4, 0.4f, 4}; e.Get<MeshRendererComponent>().Tint = {0.4f, 0.42f, 0.46f, 1}; e.Add<ColliderComponent>(); } }},
-        {Icon::Collider, "Trigger", "", [this] { Entity e = SpawnEmpty("Trigger"); if (e) { auto& c = e.Add<ColliderComponent>(); c.IsTrigger = true; c.HalfExtents = Vec3(2.0f); } }},
-        {Icon::Script, "Script", "", [this] { SpawnEmpty("ScriptObject"); NewScript(false); }},
-    });
     RefreshProjectFiles();
-    std::vector<Item> models;
-    for (const std::string& m : m_ModelFiles) {
-        const std::string path = m;
-        const std::string name = fs::path(m).stem().string();
-        Icon icon = Icon::Model;
-        const std::string ln = Lower(name);
-        if (ln.find("tree") != std::string::npos || ln.find("bush") != std::string::npos) icon = Icon::Tree;
-        else if (ln.find("house") != std::string::npos || ln.find("hut") != std::string::npos || ln.find("cabin") != std::string::npos) icon = Icon::House;
-        else if (ln.find("rock") != std::string::npos || ln.find("stone") != std::string::npos) icon = Icon::Terrain;
-        else if (ln.find("crate") != std::string::npos || ln.find("barrel") != std::string::npos || ln.find("box") != std::string::npos) icon = Icon::Crate;
-        models.push_back({icon, name, path, [this, path, name] {
-            Entity e = SpawnPrimitive(path, false, name);
-            if (e) { e.Get<MeshRendererComponent>().Tint = Vec4(1.0f); e.Transform().Scale = Vec3(1.0f); }
-        }});
-    }
     if (!m_Project.Directory.empty()) {
-        if (models.empty() && filter.empty()) {
+        if (m_ModelFiles.empty() && m_ToolboxFilter.empty()) {
             r.Text(x + 10, cy + 4, "Project Models", st.TextDim, 0.85f);
             r.Text(x + 10, cy + 24, "No models yet. Use Model > Import", st.TextDim, 0.8f);
             r.Text(x + 10, cy + 40, "(.obj / .glb) or put files in Models/.", st.TextDim, 0.8f);
             cy += 62;
         } else {
-            grid("Project Models", models);
+            grid("Project Models", m_ModelFiles.size(),
+                 [&](size_t i) { return std::pair<Icon, std::string_view>(m_ModelIcons[i], m_ModelNames[i]); },
+                 [&](size_t i) {
+                     if (Entity e = SpawnPrimitive(m_ModelFiles[i], false, m_ModelNames[i])) {
+                         e.Get<MeshRendererComponent>().Tint = Vec4(1.0f);
+                         e.Transform().Scale = Vec3(1.0f);
+                     }
+                 });
         }
     }
 
@@ -840,35 +923,51 @@ void EditorApp::DrawOutput(UIContext& ui, float x, float y, float w, float h) {
 
     const float cmdH = 26.0f;
     const float listY = y + DockHeader + 2, listH = std::max(0.0f, h - DockHeader - cmdH - 8);
-    std::vector<LogLine> lines;
+    const float lineH = r.LineHeight(0.88f) + 2;
+    // Copy only the lines on screen (log lines can arrive from worker threads,
+    // so the lock is held briefly; the scratch vectors keep their capacity).
+    size_t total = 0;
     {
         std::lock_guard<std::mutex> lock(m_LogMutex);
-        lines.reserve(m_Log.size());
-        for (const LogLine& l : m_Log) if (!m_OutputErrorsOnly || l.Level >= LogLevel::Warn) lines.push_back(l);
+        m_OutputIndex.clear();
+        if (m_OutputErrorsOnly) {
+            for (u32 i = 0; i < (u32)m_Log.size(); ++i)
+                if (m_Log[i].Level >= LogLevel::Warn) m_OutputIndex.push_back(i);
+            total = m_OutputIndex.size();
+        } else {
+            total = m_Log.size();
+        }
+        const float content = total * lineH + 6;
+        const float maxScroll = std::max(0.0f, content - listH);
+        if (ui.IsHovered(x, listY, w, listH)) {
+            const float wheel = Input::GetScrollDelta();
+            if (wheel != 0.0f) { m_OutputScroll -= wheel * lineH * 3; m_OutputFollow = false; }
+        }
+        if (m_OutputFollow) m_OutputScroll = maxScroll;
+        m_OutputScroll = Clamp(m_OutputScroll, 0.0f, maxScroll);
+        if (m_OutputScroll >= maxScroll - 1.0f) m_OutputFollow = true;
+        m_OutputFirst = std::max(0, (int)(m_OutputScroll / lineH));
+        const int last = std::min((int)total, m_OutputFirst + (int)(listH / lineH) + 2);
+        const size_t count = (size_t)std::max(0, last - m_OutputFirst);
+        if (m_OutputVisible.size() < count) m_OutputVisible.resize(count);
+        for (size_t k = 0; k < count; ++k) {
+            const LogLine& src = m_Log[m_OutputErrorsOnly ? m_OutputIndex[m_OutputFirst + k] : (size_t)m_OutputFirst + k];
+            m_OutputVisible[k].Level = src.Level;
+            m_OutputVisible[k].Text.assign(src.Text);   // reuses the string's buffer
+        }
+        m_OutputVisibleCount = count;
     }
-    const float lineH = r.LineHeight(0.88f) + 2;
-    const float content = lines.size() * lineH + 6;
-    const float maxScroll = std::max(0.0f, content - listH);
-    if (ui.IsHovered(x, listY, w, listH)) {
-        const float wheel = Input::GetScrollDelta();
-        if (wheel != 0.0f) { m_OutputScroll -= wheel * lineH * 3; m_OutputFollow = false; }
-    }
-    if (m_OutputFollow) m_OutputScroll = maxScroll;
-    m_OutputScroll = Clamp(m_OutputScroll, 0.0f, maxScroll);
-    if (m_OutputScroll >= maxScroll - 1.0f) m_OutputFollow = true;
 
     r.Rect(x, listY, w, listH, st.Field);
     r.PushClip(x, listY, w, listH);
-    const int first = std::max(0, (int)(m_OutputScroll / lineH));
-    const int last = std::min((int)lines.size(), first + (int)(listH / lineH) + 2);
-    for (int i = first; i < last; ++i) {
-        const LogLine& l = lines[i];
-        const float ly = listY + 3 + i * lineH - m_OutputScroll;
+    for (size_t k = 0; k < m_OutputVisibleCount; ++k) {
+        const LogLine& l = m_OutputVisible[k];
+        const float ly = listY + 3 + (m_OutputFirst + (int)k) * lineH - m_OutputScroll;
         Vec4 color = st.Text;
         if (l.Level == LogLevel::Warn) color = {1.0f, 0.78f, 0.35f, 1};
         else if (l.Level >= LogLevel::Error) color = {1.0f, 0.45f, 0.42f, 1};
         else if (l.Level == LogLevel::Trace) color = st.TextDim;
-        else if (l.Text.rfind("> ", 0) == 0) color = st.Accent;
+        else if (l.Text.compare(0, 2, "> ") == 0) color = st.Accent;
         if (l.Level >= LogLevel::Warn) r.IconImage(l.Level >= LogLevel::Error ? Icon::Error : Icon::Warning, x + 6, ly + 1, lineH - 3);
         r.Text(x + 24, ly, l.Text, color, 0.88f, 1);
     }

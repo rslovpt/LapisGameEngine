@@ -92,11 +92,10 @@ struct VSIn {
     float3 Position : ATTRIB0;
     float3 Normal   : ATTRIB1;
     float2 UV       : ATTRIB2;
-    float4 M0       : ATTRIB3;   // model matrix columns (per instance)
-    float4 M1       : ATTRIB4;
-    float4 M2       : ATTRIB5;
-    float4 M3       : ATTRIB6;
-    float4 Tint     : ATTRIB7;
+    float4 R0       : ATTRIB3;   // model matrix rows 0-2 (per instance)
+    float4 R1       : ATTRIB4;
+    float4 R2       : ATTRIB5;
+    float4 Tint     : ATTRIB7;   // RGBA8 (per instance)
     float4 Color    : ATTRIB8;   // per vertex
 };
 struct VSOut {
@@ -109,9 +108,10 @@ struct VSOut {
 
 VSOut VSMain(VSIn i) {
     VSOut o;
-    float4 world = i.M0 * i.Position.x + i.M1 * i.Position.y + i.M2 * i.Position.z + i.M3;
+    float4 p = float4(i.Position, 1.0);
+    float4 world = float4(dot(i.R0, p), dot(i.R1, p), dot(i.R2, p), 1.0);
     // Normal matrix = inverse-transpose of the upper 3x3 (cofactors, sign of det kept).
-    float3 a = i.M0.xyz, b = i.M1.xyz, c = i.M2.xyz;
+    float3 a = float3(i.R0.x, i.R1.x, i.R2.x), b = float3(i.R0.y, i.R1.y, i.R2.y), c = float3(i.R0.z, i.R1.z, i.R2.z);
     float det = dot(a, cross(b, c));
     float3 n = cross(b, c) * i.Normal.x + cross(c, a) * i.Normal.y + cross(a, b) * i.Normal.z;
     o.Normal = det < 0.0 ? -n : n;
@@ -260,10 +260,11 @@ inline const char* Shadow = LAPIS_HLSL_PRELUDE R"(
 cbuffer CB0 : register(b0) { float4x4 u_LightSpace; };
 struct VSIn {
     float3 Position : ATTRIB0;
-    float4 M0 : ATTRIB3; float4 M1 : ATTRIB4; float4 M2 : ATTRIB5; float4 M3 : ATTRIB6;
+    float4 R0 : ATTRIB3; float4 R1 : ATTRIB4; float4 R2 : ATTRIB5;   // model matrix rows
 };
 float4 VSMain(VSIn i) : SV_Position {
-    float4 world = i.M0 * i.Position.x + i.M1 * i.Position.y + i.M2 * i.Position.z + i.M3;
+    float4 p = float4(i.Position, 1.0);
+    float4 world = float4(dot(i.R0, p), dot(i.R1, p), dot(i.R2, p), 1.0);
     return ClipFix(mul(u_LightSpace, world));
 }
 void PSMain() {}

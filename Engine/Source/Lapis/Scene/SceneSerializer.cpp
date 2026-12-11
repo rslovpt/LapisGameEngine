@@ -6,6 +6,7 @@
 
 #include "Lapis/Assets/AssetManager.h"
 #include "Lapis/Core/FileSystem.h"
+#include "Lapis/Core/Parse.h"
 #include "Lapis/Core/Log.h"
 #include "Lapis/Scene/Scene.h"
 #include "Lapis/Scripting/ScriptEngine.h"
@@ -41,8 +42,7 @@ struct Line {
     }
     float F(const char* k, float def) const {
         auto it = Values.find(k);
-        if (it == Values.end()) return def;
-        try { return std::stof(it->second); } catch (...) { return def; }
+        return it == Values.end() ? def : ParseNumberOr(it->second, def);
     }
     bool B(const char* k, bool def) const {
         auto it = Values.find(k);
@@ -53,10 +53,12 @@ struct Line {
         std::vector<float> out;
         auto it = Values.find(k);
         if (it == Values.end()) return out;
-        std::stringstream ss(it->second);
-        std::string part;
-        while (std::getline(ss, part, ',')) {
-            try { out.push_back(std::stof(part)); } catch (...) { out.push_back(0.0f); }
+        std::string_view rest = it->second;
+        while (!rest.empty()) {
+            const size_t comma = rest.find(',');
+            out.push_back(ParseNumberOr(rest.substr(0, comma), 0.0f));
+            if (comma == std::string_view::npos) break;
+            rest.remove_prefix(comma + 1);
         }
         return out;
     }

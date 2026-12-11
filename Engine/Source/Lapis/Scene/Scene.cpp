@@ -27,10 +27,13 @@ Python::Host& Scene::GetPython() {
 
 // Starts every .py script component that isn't running yet (also new spawns).
 void Scene::StartPythonScripts() {
-    std::vector<EntityID> pending;
+    m_EntityScratch.clear();
     registry.Each<LuauScriptComponent>([&](EntityID id, LuauScriptComponent& sc) {
-        if (!sc.Started && !sc.Failed && Python::IsPythonScript(sc.ScriptPath)) pending.push_back(id);
+        if (!sc.Started && !sc.Failed && Python::IsPythonScript(sc.ScriptPath)) m_EntityScratch.push_back(id);
     });
+    if (m_EntityScratch.empty()) return;
+    // StartEntity may spawn entities (and so re-enter here): iterate a copy.
+    const std::vector<EntityID> pending = m_EntityScratch;
     for (EntityID id : pending) GetPython().StartEntity(id);
 }
 
@@ -40,8 +43,13 @@ ScriptEngine& Scene::GetScripts() {
 }
 
 AssetManager& Scene::GetAssets() {
-    if (!m_Assets) m_Assets = CreateScope<AssetManager>(m_AssetRoot);
+    if (!m_Assets) m_Assets = CreateRef<AssetManager>(m_AssetRoot);
     return *m_Assets;
+}
+
+void Scene::ShareAssets(Ref<AssetManager> assets) {
+    m_Assets = std::move(assets);
+    if (m_Assets) m_AssetRoot = m_Assets->GetRoot();
 }
 
 void Scene::SetAssetRoot(const std::string& root) {
@@ -80,12 +88,15 @@ void Scene::DestroyRecursive(EntityID id) {
 }
 
 void Scene::FlushDestroyQueue() {
-    // Destruction callbacks may queue more entities; loop until stable.
+    // Destruction callbacks may queue more entities; loop until stable. The
+    // two vectors trade places, so their capacity is reused every frame.
+    std::vector<EntityID> queue;
     while (!m_DestroyQueue.empty()) {
-        auto queue = std::move(m_DestroyQueue);
-        m_DestroyQueue.clear();
+        queue.swap(m_DestroyQueue);
         for (EntityID id : queue) DestroyRecursive(id);
+        queue.clear();
     }
+    if (queue.capacity() > m_DestroyQueue.capacity()) queue.swap(m_DestroyQueue);
 }
 
 Entity Scene::FindEntityByName(const std::string& name) {

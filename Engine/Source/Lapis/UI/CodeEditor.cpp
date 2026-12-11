@@ -8,6 +8,7 @@
 
 #include "Lapis/Core/FileSystem.h"
 #include "Lapis/Core/Log.h"
+#include "Lapis/Core/Parse.h"
 #include "Lapis/Platform/Input.h"
 #include "Lapis/Platform/Window.h"
 
@@ -197,7 +198,8 @@ bool CodeEditor::Save(int index) {
         const std::string err = Validate(d.Path, text);
         if (!err.empty()) {
             const size_t colon = err.find(':');
-            try { d.ErrorLine = std::stoi(err.substr(0, colon)) - 1; } catch (...) { d.ErrorLine = -1; }
+            int line = 0;
+            d.ErrorLine = ParseNumber(std::string_view(err).substr(0, colon), line) ? line - 1 : -1;
             d.ErrorText = colon == std::string::npos ? err : err.substr(colon + 1);
         }
     }

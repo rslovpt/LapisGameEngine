@@ -76,18 +76,23 @@ inline const char* LitVS = "#version 330 core\n" LAPIS_GLSL_LIT_CB0 R"(
 layout(location = 0) in vec3 a_Position;
 layout(location = 1) in vec3 a_Normal;
 layout(location = 2) in vec2 a_UV;
-layout(location = 3) in mat4 a_Model;   // per instance (locations 3-6)
-layout(location = 7) in vec4 a_Tint;    // per instance
-layout(location = 8) in vec4 a_Color;   // per vertex
+layout(location = 3) in vec4 a_Row0;    // per instance: model matrix rows 0-2
+layout(location = 4) in vec4 a_Row1;
+layout(location = 5) in vec4 a_Row2;
+layout(location = 7) in vec4 a_Tint;    // per instance (RGBA8)
+layout(location = 8) in vec4 a_Color;   // per vertex (RGBA8)
 out vec3 v_WorldPos;
 out vec3 v_Normal;
 out vec2 v_UV;
 out vec4 v_Tint;
 void main() {
     v_Tint = a_Tint * a_Color;
-    vec4 world = a_Model * vec4(a_Position, 1.0);
+    vec4 p = vec4(a_Position, 1.0);
+    vec4 world = vec4(dot(a_Row0, p), dot(a_Row1, p), dot(a_Row2, p), 1.0);
     v_WorldPos = world.xyz;
-    v_Normal = transpose(inverse(mat3(a_Model))) * a_Normal;
+    // mat3(rows) is the transpose of the model's 3x3, so its inverse is the
+    // inverse-transpose (normal matrix).
+    v_Normal = inverse(mat3(a_Row0.xyz, a_Row1.xyz, a_Row2.xyz)) * a_Normal;
     v_UV = a_UV * u_MaterialParams.zw;
     gl_Position = u_ViewProjection * world;
 }
@@ -246,8 +251,13 @@ inline const char* ShadowVS = R"(
 #version 330 core
 layout(std140) uniform CB0 { mat4 u_LightSpace; };
 layout(location = 0) in vec3 a_Position;
-layout(location = 3) in mat4 a_Model;
-void main() { gl_Position = u_LightSpace * a_Model * vec4(a_Position, 1.0); }
+layout(location = 3) in vec4 a_Row0;
+layout(location = 4) in vec4 a_Row1;
+layout(location = 5) in vec4 a_Row2;
+void main() {
+    vec4 p = vec4(a_Position, 1.0);
+    gl_Position = u_LightSpace * vec4(dot(a_Row0, p), dot(a_Row1, p), dot(a_Row2, p), 1.0);
+}
 )";
 inline const char* ShadowFS = R"(
 #version 330 core

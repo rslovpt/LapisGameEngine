@@ -33,7 +33,7 @@ GraphicsSettings EditorSettings::DefaultViewport() {
 void EditorSettings::Load() {
     std::ifstream in(File());
     std::string line;
-    auto toF = [](const std::string& v, float def) { try { return std::stof(v); } catch (...) { return def; } };
+    auto toF = [](const std::string& v, float def) { return ParseNumberOr(v, def); };
     while (std::getline(in, line)) {
         if (!line.empty() && line.back() == '\r') line.pop_back();
         const size_t eq = line.find('=');
@@ -145,6 +145,8 @@ bool EditorApp::OnInit() {
 
 void EditorApp::OnShutdown() {
     if (m_Export.Thread.joinable()) m_Export.Thread.join();
+    m_Assets.reset();          // GPU assets go before the device does
+    m_History.Clear();
     if (m_LogListener >= 0) Log::RemoveListener(m_LogListener);
     m_LogListener = -1;
     m_Settings.Save();
@@ -470,11 +472,45 @@ void EditorApp::ResetEditorCamera() {
 // =============================================================================
 // undo / play mode
 // =============================================================================
+void UndoHistory::Record(std::string snapshot) {
+    for (const std::string& s : m_Redo) m_Bytes -= s.size();
+    m_Redo.clear();
+    m_Bytes += snapshot.size();
+    m_Undo.push_back(std::move(snapshot));
+    Trim();
+}
+
+std::string UndoHistory::Undo(std::string current) {
+    std::string restore = std::move(m_Undo.back());
+    m_Undo.pop_back();
+    m_Bytes += current.size();
+    m_Bytes -= restore.size();
+    m_Redo.push_back(std::move(current));
+    Trim();
+    return restore;
+}
+
+std::string UndoHistory::Redo(std::string current) {
+    std::string restore = std::move(m_Redo.back());
+    m_Redo.pop_back();
+    m_Bytes += current.size();
+    m_Bytes -= restore.size();
+    m_Undo.push_back(std::move(current));
+    Trim();
+    return restore;
+}
+
+void UndoHistory::Trim() {
+    // Drop the oldest undo steps first; always keep the most recent one.
+    while (m_Undo.size() > 1 && (m_Undo.size() > MaxSteps || m_Bytes > MaxBytes)) {
+        m_Bytes -= m_Undo.front().size();
+        m_Undo.pop_front();
+    }
+}
+
 void EditorApp::RecordUndo() {
     if (m_Playing) return;
-    m_UndoStack.push_back(SceneSerializer::Serialize(*GetScene()));
-    if (m_UndoStack.size() > 100) m_UndoStack.erase(m_UndoStack.begin());
-    m_RedoStack.clear();
+    m_History.Record(SceneSerializer::Serialize(*GetScene()));
 }
 
 void EditorApp::RestoreSnapshot(const std::string& text) {
@@ -489,18 +525,14 @@ void EditorApp::RestoreSnapshot(const std::string& text) {
 }
 
 void EditorApp::Undo() {
-    if (m_Playing || m_UndoStack.empty()) return;
-    m_RedoStack.push_back(SceneSerializer::Serialize(*GetScene()));
-    RestoreSnapshot(m_UndoStack.back());
-    m_UndoStack.pop_back();
+    if (m_Playing || !m_History.CanUndo()) return;
+    RestoreSnapshot(m_History.Undo(SceneSerializer::Serialize(*GetScene())));
     m_Status = "Undo";
 }
 
 void EditorApp::Redo() {
-    if (m_Playing || m_RedoStack.empty()) return;
-    m_UndoStack.push_back(SceneSerializer::Serialize(*GetScene()));
-    RestoreSnapshot(m_RedoStack.back());
-    m_RedoStack.pop_back();
+    if (m_Playing || !m_History.CanRedo()) return;
+    RestoreSnapshot(m_History.Redo(SceneSerializer::Serialize(*GetScene())));
     m_Status = "Redo";
 }
 
@@ -539,7 +571,10 @@ void EditorApp::StopPlay() {
 // =============================================================================
 Ref<Scene> EditorApp::MakeScene() {
     auto scene = CreateRef<Scene>(m_Project.Name.empty() ? "Untitled" : m_Project.Name);
-    scene->SetAssetRoot(m_Project.Directory.empty() ? "." : m_Project.Directory);
+    const std::string root = m_Project.Directory.empty() ? "." : m_Project.Directory;
+    if (!m_Assets || m_Assets->GetRoot() != root) m_Assets = CreateRef<AssetManager>(root);
+    scene->SetAssetRoot(root);
+    scene->ShareAssets(m_Assets);
     return scene;
 }
 
@@ -550,8 +585,7 @@ bool EditorApp::OpenProject(const std::string& dir) {
     if (m_Playing) StopPlay();
     m_Project = *project;
     if (m_Settings.PreviewGameGraphics) ApplyEditorGraphics();
-    m_UndoStack.clear();
-    m_RedoStack.clear();
+    m_History.Clear();
     auto scene = MakeScene();
     if (!SceneSerializer::Load(*scene, m_Project.Path(m_Project.StartupScene)))
         m_Status = "Startup scene missing - created an empty scene";
@@ -720,6 +754,7 @@ void EditorApp::ImportModel() {
             if (entry.path() != src && (entry.path().extension() == ".bin" || entry.path().extension() == ".png" || entry.path().extension() == ".jpg"))
                 fs::copy_file(entry.path(), dstDir / entry.path().filename(), fs::copy_options::overwrite_existing, ec);
     const std::string rel = "Models/" + dst.filename().string();
+    GetScene()->GetAssets().Evict(rel);   // re-importing a file with the same name must reload it
     Entity e = SpawnPrimitive(rel, false, dst.stem().string());
     if (e && !e.Get<MeshRendererComponent>().MeshAsset) m_Status = "Imported " + rel + " (could not load it - see Output)";
     else m_Status = "Imported " + rel;
@@ -899,13 +934,13 @@ Lapis::Application* Lapis::CreateApplication(int argc, char** argv) {
 
     ApplicationSpec spec;
     spec.Window.Title = "Lapis Editor";
-    spec.Window.Width = (u32)std::stoul(args.Value("--width", "1600"));
-    spec.Window.Height = (u32)std::stoul(args.Value("--height", "900"));
+    spec.Window.Width = std::max(1u, ParseNumberOr<u32>(args.Value("--width"), 1600));
+    spec.Window.Height = std::max(1u, ParseNumberOr<u32>(args.Value("--height"), 900));
     spec.Window.VSync = settings.Viewport.VSync;
     spec.GraphicsAPI = RHI::ResolveAPIChoice(args.Value("--api", settings.GraphicsAPI));
     spec.MSAASamples = settings.Viewport.MSAASamples();
     spec.LogFile = (fs::path(LapisApp::ExeDir()) / "Logs" / "LapisEditor.log").string();
-    spec.MaxFrames = std::stoull(args.Value("--frames", "0"));
+    spec.MaxFrames = ParseNumberOr<u64>(args.Value("--frames"), 0);
     spec.ScreenshotOnExit = args.Value("--screenshot");
     spec.ShowStatsInTitle = false;
     spec.AutoStartScene = false;

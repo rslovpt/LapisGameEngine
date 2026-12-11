@@ -31,7 +31,6 @@ struct TextureSpec {
 class Texture2D : NonCopyable {
 public:
     Texture2D(const Image& image, const TextureSpec& spec = {});
-    ~Texture2D();
 
     RHI::TextureHandle GetHandle() const { return m_Handle; }
     RHI::Sampler GetSampler() const { return m_Sampler; }
@@ -46,7 +45,7 @@ public:
     static Ref<Texture2D> CreateChecker(u32 size, u32 cells, const Vec4& a, const Vec4& b);
 
 private:
-    RHI::TextureHandle m_Handle;
+    RHI::OwnedTexture m_Handle;   // released automatically (RAII)
     RHI::Sampler m_Sampler = RHI::Sampler::AnisoWrap;
     u32 m_Width = 0, m_Height = 0;
     std::string m_Path;

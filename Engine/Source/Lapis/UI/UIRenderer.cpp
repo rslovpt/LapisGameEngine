@@ -36,7 +36,7 @@ bool UIRenderer::Init(RHI::Device& device) {
     pd.Strides[0] = sizeof(UIVertex);
     pd.Blend = RHI::BlendMode::Alpha;
     pd.ColorFormat = RHI::Format::RGBA8;
-    m_Pipeline = device.CreatePipeline(pd);
+    m_Pipeline = RHI::OwnedPipeline(device, device.CreatePipeline(pd));
     if (!m_Pipeline) return false;
 
     // Decode the baked SDF atlas (base64).
@@ -61,7 +61,7 @@ bool UIRenderer::Init(RHI::Device& device) {
     td.Fmt = RHI::Format::R8;
     td.Data = pixels.data();
     td.Name = "FontAtlas";
-    m_FontTexture = device.CreateTexture(td);
+    m_FontTexture = RHI::OwnedTexture(device, device.CreateTexture(td));
 
     // Icon atlas: base64 -> RLE -> RGBA.
     {
@@ -115,20 +115,17 @@ bool UIRenderer::Init(RHI::Device& device) {
         id.Mipmaps = true;
         id.Data = rgba.data();
         id.Name = "IconAtlas";
-        m_IconTexture = device.CreateTexture(id);
+        m_IconTexture = RHI::OwnedTexture(device, device.CreateTexture(id));
     }
     return true;
 }
 
 void UIRenderer::Shutdown() {
-    if (m_Device) {
-        if (m_FontTexture) m_Device->Destroy(m_FontTexture);
-        if (m_IconTexture) m_Device->Destroy(m_IconTexture);
-        if (m_Pipeline) m_Device->Destroy(m_Pipeline);
-    }
-    m_FontTexture = {};
-    m_IconTexture = {};
-    m_Pipeline = {};
+    m_FontTexture.Reset();
+    m_IconTexture.Reset();
+    m_Pipeline.Reset();
+    m_Vertices = {};          // release the capacity too
+    m_ClipStack = {};
     m_Device = nullptr;
 }
 
@@ -185,7 +182,7 @@ void UIRenderer::IconImage(Icon icon, float x, float y, float size, const Vec4& 
     const int i = (int)icon;
     if (i < 0 || i >= (int)Icon::Count) return;
     const float cw = (float)IconData::Cell / IconData::AtlasWidth, ch = (float)IconData::Cell / IconData::AtlasHeight;
-    const float u0 = (i % IconData::Columns) * cw, v0 = (i / IconData::Columns) * ch;
+    const float u0 = (i % IconData::Columns) * cw, v0 = static_cast<float>(i / IconData::Columns) * ch;   // row of the icon
     Quad(size_t(-1), x, y, size, size, u0, v0, u0 + cw, v0 + ch, tint, 4.0f, 0.0f, 0.0f);
 }
 

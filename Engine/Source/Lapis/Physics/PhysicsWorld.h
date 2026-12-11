@@ -5,8 +5,8 @@
 // RigidBody (or with BodyType::Static) never move. Physics entities should
 // be root entities (no parent), since positions are treated as world space.
 
+#include <memory>
 #include <optional>
-#include <unordered_set>
 #include <vector>
 
 #include "Lapis/Math/Geometry.h"
@@ -41,6 +41,11 @@ class PhysicsWorld {
 public:
     PhysicsSettings Settings;
 
+    PhysicsWorld();
+    ~PhysicsWorld();
+    PhysicsWorld(const PhysicsWorld&) = delete;
+    PhysicsWorld& operator=(const PhysicsWorld&) = delete;
+
     void Step(Registry& registry, float dt);
 
     // Closest hit along the ray (triggers ignored), up to maxDistance.
@@ -55,8 +60,10 @@ public:
     size_t GetContactCount() const { return m_ContactCount; }
 
 private:
+    struct Scratch;                       // per-step working memory (see PhysicsWorld.cpp)
+    std::unique_ptr<Scratch> m_Scratch;   // kept between steps: a warm Step() allocates nothing
     std::vector<CollisionEvent> m_BeginEvents;
-    std::unordered_set<u64> m_PrevPairs;
+    std::vector<u64> m_PrevPairs;         // sorted keys of the pairs touching after the last step
     size_t m_ContactCount = 0;
 };
 

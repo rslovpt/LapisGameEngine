@@ -3,7 +3,8 @@
 #include "Lapis/Core/JobSystem.h"
 
 #include <algorithm>
-#include <unordered_map>
+#include <cmath>
+#include <limits>
 
 namespace Lapis {
 
@@ -119,23 +120,53 @@ u64 PairKey(EntityID a, EntityID b) {
 
 void Wake(Body& b) { if (b.RB) { b.RB->Sleeping = false; b.RB->SleepTimer = 0.0f; } }
 
+
+// Broad-phase records (see step 3).
+struct CellRange { int X0, Y0, Z0, X1, Y1, Z1; };
+struct CellEntry { u64 Key; int Body; };
+struct Candidate { int A, B; };
+struct NarrowResult { u8 Kind = 0; Vec3 Normal; float Penetration = 0.0f; };   // 0 none, 1 resting, 2 hit
+
+u64 CellKey(int x, int y, int z) {
+    return (u64(u32(x + 0xFFFFF) & 0x1FFFFF) << 42) | (u64(u32(y + 0xFFFFF) & 0x1FFFFF) << 21) | u64(u32(z + 0xFFFFF) & 0x1FFFFF);
+}
+
 } // namespace
+
+struct PhysicsWorld::Scratch {
+    std::vector<Body>         Bodies;
+    std::vector<Vec3>         LockedStart;   // positions before the step (axis-locked bodies)
+    std::vector<float>        Sizes;
+    std::vector<CellRange>    Ranges;
+    std::vector<CellEntry>    Entries;
+    std::vector<int>          Large, LargeRank;
+    std::vector<Candidate>    Candidates;
+    std::vector<NarrowResult> Results;
+    std::vector<Contact>      Contacts;
+    std::vector<u64>          Pairs;
+};
+
+PhysicsWorld::PhysicsWorld() : m_Scratch(std::make_unique<Scratch>()) {}
+PhysicsWorld::~PhysicsWorld() = default;
 
 void PhysicsWorld::Step(Registry& registry, float dt) {
     m_BeginEvents.clear();
     if (dt <= 0.0f) return;
+    Scratch& s = *m_Scratch;
 
     // 1. Gather bodies.
-    std::vector<Body> bodies;
+    std::vector<Body>& bodies = s.Bodies;
+    bodies.clear();
     registry.Each<TransformComponent, ColliderComponent>([&](EntityID id, TransformComponent& t, ColliderComponent& c) {
         RigidBodyComponent* rb = registry.TryGet<RigidBodyComponent>(id);
         bodies.push_back({id, &t, rb, &c, rb ? rb->InverseMass() : 0.0f, {}});
     });
+    const int count = (int)bodies.size();
 
     // Positions before this step, for bodies with axis locks.
-    std::vector<Vec3> lockedStart(bodies.size());
+    s.LockedStart.resize(bodies.size());
     for (size_t i = 0; i < bodies.size(); ++i)
-        if (bodies[i].RB && bodies[i].RB->LockAxes) lockedStart[i] = bodies[i].Transform->Position;
+        if (bodies[i].RB && bodies[i].RB->LockAxes) s.LockedStart[i] = bodies[i].Transform->Position;
 
     // 2. Integrate forces -> velocities.
     for (Body& b : bodies) {
@@ -148,77 +179,73 @@ void PhysicsWorld::Step(Registry& registry, float dt) {
         }
         rb.Force = Vec3(0.0f);
     }
-    JobSystem::ParallelFor((u32)bodies.size(), 256, [&](u32 begin, u32 end) {
+    JobSystem::ParallelFor((u32)count, 256, [&](u32 begin, u32 end) {
         for (u32 i = begin; i < end; ++i) bodies[i].Bounds = ColliderWorldAABB(*bodies[i].Transform, *bodies[i].Collider);
     });
 
-    // 3. Broad phase: uniform spatial hash. Cell size follows the typical
-    //    body size; very large bodies (ground, walls) go to a separate list
-    //    that is tested against everything instead of filling many cells.
-    std::vector<int> candidatesA, candidatesB;
+    // 3. Broad phase: uniform grid. The cell size follows the typical moving
+    //    body; very large bodies (ground, walls) go to a separate list that is
+    //    tested against everything instead of filling many cells.
+    std::vector<Candidate>& candidates = s.Candidates;
+    candidates.clear();
     {
-        std::vector<float> sizes;
-        sizes.reserve(bodies.size());
-        for (const Body& b : bodies) if (b.Moves()) { const Vec3 e = b.Bounds.Size(); sizes.push_back(std::max(e.x, std::max(e.y, e.z))); }
+        s.Sizes.clear();
+        for (const Body& b : bodies) if (b.Moves()) { const Vec3 e = b.Bounds.Size(); s.Sizes.push_back(std::max(e.x, std::max(e.y, e.z))); }
         float cell = 2.0f;
-        if (!sizes.empty()) {
-            std::nth_element(sizes.begin(), sizes.begin() + sizes.size() / 2, sizes.end());
-            cell = Clamp(sizes[sizes.size() / 2] * 2.0f, 0.25f, 16.0f);
+        if (!s.Sizes.empty()) {
+            std::nth_element(s.Sizes.begin(), s.Sizes.begin() + s.Sizes.size() / 2, s.Sizes.end());
+            cell = Clamp(s.Sizes[s.Sizes.size() / 2] * 2.0f, 0.25f, 16.0f);
         }
         const float inv = 1.0f / cell;
 
         // Each small body is written into every cell its AABB touches as a
         // (cell key, body) entry; sorting the entries groups bodies per cell
-        // without any hash map allocations.
-        struct Range { int X0, Y0, Z0, X1, Y1, Z1; };
-        std::vector<Range> ranges(bodies.size());
-        struct Entry { u64 Key; int Body; };
-        std::vector<Entry> entries;
-        entries.reserve(bodies.size() * 2);
-        std::vector<int> large;
-        auto cellKey = [](int x, int y, int z) -> u64 {
-            return (u64(u32(x + 0xFFFFF) & 0x1FFFFF) << 42) | (u64(u32(y + 0xFFFFF) & 0x1FFFFF) << 21) | u64(u32(z + 0xFFFFF) & 0x1FFFFF);
-        };
-        for (int i = 0; i < (int)bodies.size(); ++i) {
+        // without any hash map.
+        s.Ranges.resize(bodies.size());
+        s.Entries.clear();
+        s.Large.clear();
+        s.LargeRank.assign(bodies.size(), -1);
+        for (int i = 0; i < count; ++i) {
             const AABB& bb = bodies[i].Bounds;
-            Range& r = ranges[i];
+            CellRange& r = s.Ranges[i];
             r = {(int)std::floor(bb.Min.x * inv), (int)std::floor(bb.Min.y * inv), (int)std::floor(bb.Min.z * inv),
                  (int)std::floor(bb.Max.x * inv), (int)std::floor(bb.Max.y * inv), (int)std::floor(bb.Max.z * inv)};
-            if ((long long)(r.X1 - r.X0 + 1) * (r.Y1 - r.Y0 + 1) * (r.Z1 - r.Z0 + 1) > 27) { large.push_back(i); continue; }
+            if ((long long)(r.X1 - r.X0 + 1) * (r.Y1 - r.Y0 + 1) * (r.Z1 - r.Z0 + 1) > 27) {
+                s.LargeRank[i] = (int)s.Large.size();
+                s.Large.push_back(i);
+                continue;
+            }
             for (int x = r.X0; x <= r.X1; ++x)
                 for (int y = r.Y0; y <= r.Y1; ++y)
-                    for (int z = r.Z0; z <= r.Z1; ++z) entries.push_back({cellKey(x, y, z), i});
+                    for (int z = r.Z0; z <= r.Z1; ++z) s.Entries.push_back({CellKey(x, y, z), i});
         }
-        std::sort(entries.begin(), entries.end(), [](const Entry& a, const Entry& b) { return a.Key < b.Key; });
+        std::sort(s.Entries.begin(), s.Entries.end(), [](const CellEntry& a, const CellEntry& b) { return a.Key < b.Key; });
 
-        for (size_t start = 0; start < entries.size();) {
+        for (size_t start = 0; start < s.Entries.size();) {
             size_t end = start + 1;
-            while (end < entries.size() && entries[end].Key == entries[start].Key) ++end;
+            while (end < s.Entries.size() && s.Entries[end].Key == s.Entries[start].Key) ++end;
             for (size_t m = start; m < end; ++m) {
-                const int i = entries[m].Body;
+                const int i = s.Entries[m].Body;
+                const CellRange& ri = s.Ranges[i];
                 for (size_t n = m + 1; n < end; ++n) {
-                    const int j = entries[n].Body;
+                    const int j = s.Entries[n].Body;
                     // Report each pair only once: from the first cell (lowest
                     // corner) of the overlap of their cell ranges.
-                    const Range& ri = ranges[i];
-                    const Range& rj = ranges[j];
-                    const u64 first = cellKey(std::max(ri.X0, rj.X0), std::max(ri.Y0, rj.Y0), std::max(ri.Z0, rj.Z0));
-                    if (first != entries[m].Key) continue;
-                    candidatesA.push_back(i);
-                    candidatesB.push_back(j);
+                    const CellRange& rj = s.Ranges[j];
+                    if (CellKey(std::max(ri.X0, rj.X0), std::max(ri.Y0, rj.Y0), std::max(ri.Z0, rj.Z0)) != s.Entries[m].Key) continue;
+                    candidates.push_back({i, j});
                 }
             }
             start = end;
         }
-        for (size_t l = 0; l < large.size(); ++l) {
-            for (int i = 0; i < (int)bodies.size(); ++i) {
-                if (i == large[l]) continue;
-                // large-vs-large pairs only once
-                if (std::find(large.begin(), large.begin() + l, i) != large.begin() + l) continue;
-                if (!bodies[large[l]].Moves() && !bodies[i].Moves()) continue;
-                if (!bodies[large[l]].Bounds.Intersects(bodies[i].Bounds)) continue;
-                candidatesA.push_back(large[l]);
-                candidatesB.push_back(i);
+        for (int l = 0; l < (int)s.Large.size(); ++l) {
+            const int big = s.Large[l];
+            for (int i = 0; i < count; ++i) {
+                if (i == big) continue;
+                if (s.LargeRank[i] >= 0 && s.LargeRank[i] < l) continue;   // large-vs-large pairs only once
+                if (!bodies[big].Moves() && !bodies[i].Moves()) continue;
+                if (!bodies[big].Bounds.Intersects(bodies[i].Bounds)) continue;
+                candidates.push_back({big, i});
             }
         }
     }
@@ -227,12 +254,12 @@ void PhysicsWorld::Step(Registry& registry, float dt) {
     //    write their own result slot; events and contacts are then assembled
     //    serially in candidate order, so results are identical to a
     //    single-threaded run.
-    struct NarrowResult { u8 Kind = 0; Vec3 Normal; float Penetration = 0.0f; }; // 0 none, 1 resting, 2 hit
-    std::vector<NarrowResult> results(candidatesA.size());
-    JobSystem::ParallelFor((u32)candidatesA.size(), 128, [&](u32 begin, u32 end) {
+    std::vector<NarrowResult>& results = s.Results;
+    results.assign(candidates.size(), NarrowResult{});
+    JobSystem::ParallelFor((u32)candidates.size(), 128, [&](u32 begin, u32 end) {
         for (u32 c = begin; c < end; ++c) {
-            const Body& a = bodies[candidatesA[c]];
-            const Body& b = bodies[candidatesB[c]];
+            const Body& a = bodies[candidates[c].A];
+            const Body& b = bodies[candidates[c].B];
             if (!a.Moves() && !b.Moves()) continue;
             // Resting contacts between sleeping bodies (or sleeping vs static) need no work.
             const bool aRest = !a.Moves() || (a.RB && a.RB->Sleeping);
@@ -243,30 +270,33 @@ void PhysicsWorld::Step(Registry& registry, float dt) {
         }
     });
 
-    std::vector<Contact> contacts;
-    std::unordered_set<u64> pairs;
-    for (size_t c = 0; c < candidatesA.size(); ++c) {
+    std::vector<Contact>& contacts = s.Contacts;
+    contacts.clear();
+    std::vector<u64>& pairs = s.Pairs;
+    pairs.clear();
+    auto wasTouching = [&](u64 key) { return std::binary_search(m_PrevPairs.begin(), m_PrevPairs.end(), key); };
+    for (size_t c = 0; c < candidates.size(); ++c) {
         const NarrowResult& r = results[c];
         if (r.Kind == 0) continue;
-        Body& a = bodies[candidatesA[c]];
-        Body& b = bodies[candidatesB[c]];
+        Body& a = bodies[candidates[c].A];
+        Body& b = bodies[candidates[c].B];
         const u64 key = PairKey(a.ID, b.ID);
         // Resting pair: remember it so waking up doesn't fire a new event.
         if (r.Kind == 1) {
-            if (m_PrevPairs.count(key)) pairs.insert(key);
+            if (wasTouching(key)) pairs.push_back(key);
             continue;
         }
         const Vec3 n = r.Normal;
         const float pen = r.Penetration;
 
-        pairs.insert(key);
+        pairs.push_back(key);
         const bool trigger = a.Collider->IsTrigger || b.Collider->IsTrigger;
-        if (!m_PrevPairs.count(key)) m_BeginEvents.push_back({a.ID, b.ID, n, trigger});
+        if (!wasTouching(key)) m_BeginEvents.push_back({a.ID, b.ID, n, trigger});
         if (trigger) continue;
 
         const float restA = a.RB ? a.RB->Restitution : 0.0f, restB = b.RB ? b.RB->Restitution : 0.0f;
         const float fricA = a.RB ? a.RB->Friction : 0.6f, fricB = b.RB ? b.RB->Friction : 0.6f;
-        Contact ct{candidatesA[c], candidatesB[c], n, pen, std::max(restA, restB), std::sqrt(fricA * fricB)};
+        Contact ct{candidates[c].A, candidates[c].B, n, pen, std::max(restA, restB), std::sqrt(fricA * fricB)};
 
         // Restitution target, computed once from the pre-solve velocity.
         const float vn = Dot(b.Velocity() - a.Velocity(), n);
@@ -279,7 +309,9 @@ void PhysicsWorld::Step(Registry& registry, float dt) {
         if (bAwake && LengthSq(b.Velocity()) > 0.25f) Wake(a);
         contacts.push_back(ct);
     }
-    m_PrevPairs = std::move(pairs);
+    std::sort(pairs.begin(), pairs.end());
+    pairs.erase(std::unique(pairs.begin(), pairs.end()), pairs.end());
+    m_PrevPairs.swap(pairs);   // the old list's capacity is reused next step
     m_ContactCount = contacts.size();
 
     // 5. Sequential impulse solver.
@@ -342,7 +374,7 @@ void PhysicsWorld::Step(Registry& registry, float dt) {
         for (int axis = 0; axis < 3; ++axis) {
             if (!(rb->LockAxes & (1 << axis))) continue;
             rb->Velocity[axis] = 0.0f;
-            bodies[i].Transform->Position[axis] = lockedStart[i][axis];
+            bodies[i].Transform->Position[axis] = s.LockedStart[i][axis];
         }
     }
 

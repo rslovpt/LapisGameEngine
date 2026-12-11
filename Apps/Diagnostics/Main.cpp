@@ -354,7 +354,7 @@ int main(int argc, char** argv) {
         R.Section("Performance");
         device->SetVSync(false);
         std::vector<double> frameMs;
-        const int frames = std::stoi(args.Value("--frames", "240"));
+        const int frames = std::max(1, ParseNumberOr(args.Value("--frames"), 240));
         for (int i = 0; i < frames; ++i) {
             Timer ft;
             scene.OnFixedUpdate(1.0f / 60.0f);

@@ -92,14 +92,14 @@ Application* Lapis::CreateApplication(int argc, char** argv) {
 
     ApplicationSpec spec;
     spec.Window.Title = project->Name;
-    spec.Window.Width = (u32)std::stoul(args.Value("--width", std::to_string(project->Width)));
-    spec.Window.Height = (u32)std::stoul(args.Value("--height", std::to_string(project->Height)));
+    spec.Window.Width = std::max(1u, ParseNumberOr<u32>(args.Value("--width"), project->Width));
+    spec.Window.Height = std::max(1u, ParseNumberOr<u32>(args.Value("--height"), project->Height));
     spec.Window.VSync = project->Graphics.VSync && !args.Has("--novsync");
     spec.MSAASamples = project->Graphics.MSAASamples();
     spec.WorkerThreads = project->WorkerThreads;
     if (project->Export.WriteLogs || args.Has("--console"))
         spec.LogFile = (std::filesystem::path(LapisApp::ExeDir()) / "Logs" / (Packager::SafeName(project->Name) + ".log")).string();
-    spec.MaxFrames = std::stoull(args.Value("--frames", "0"));
+    spec.MaxFrames = ParseNumberOr<u64>(args.Value("--frames"), 0);
     spec.FixedFrameTime = args.Has("--fixed-dt");
     spec.GraphicsAPI = RHI::ResolveAPIChoice(args.Value("--api", project->GraphicsAPI));
     spec.ScreenshotOnExit = args.Value("--screenshot");

@@ -52,7 +52,9 @@ namespace {
     PFNWGLSWAPINTERVALEXTPROC         wglSwapIntervalEXT         = nullptr;
 
     const wchar_t* kWindowClass = L"LapisEngineWindow";
-    SharedLibrary  s_OpenGL32;   // GL 1.1 entry points; closed automatically at exit
+    // GL 1.1 entry points. Never unloaded (see NoDestructor): the ICD driver's
+    // threads must not outlive opengl32.dll.
+    NoDestructor<SharedLibrary> s_OpenGL32;
 
     std::wstring Widen(const std::string& s) {
         if (s.empty()) return {};
@@ -68,8 +70,8 @@ namespace {
         void* p = reinterpret_cast<void*>(wglGetProcAddress(name));
         const auto v = reinterpret_cast<intptr_t>(p);
         if (v == 0 || v == 1 || v == 2 || v == 3 || v == -1) {
-            if (!s_OpenGL32) s_OpenGL32.Open("opengl32.dll");
-            p = s_OpenGL32.Symbol(name);
+            if (!s_OpenGL32->IsOpen()) s_OpenGL32->Open("opengl32.dll");
+            p = s_OpenGL32->Symbol(name);
         }
         return p;
     }
@@ -119,8 +121,8 @@ namespace {
     // Per-window DPI (Windows 10+), falling back to the system DPI.
     UINT WindowDpi(HWND hwnd) {
         using GetDpiForWindowFn = UINT(WINAPI*)(HWND);
-        static auto fn = reinterpret_cast<GetDpiForWindowFn>(
-            reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetDpiForWindow")));
+        static const auto fn = reinterpret_cast<GetDpiForWindowFn>(   // FARPROC -> typed function pointer
+            GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetDpiForWindow"));
         if (fn && hwnd) { const UINT dpi = fn(hwnd); if (dpi) return dpi; }
         HDC dc = GetDC(nullptr);
         const int dpi = dc ? GetDeviceCaps(dc, LOGPIXELSX) : 96;

@@ -190,8 +190,9 @@ constexpr GLenum GL_DEBUG_OUTPUT = 0x92E0, GL_DEBUG_OUTPUT_SYNCHRONOUS = 0x8242,
 #define LAPIS_GL_OPTIONAL_FUNCTIONS(X)                                                                 \
     X(void, glDebugMessageCallback, (GLDEBUGPROC callback, const void* userParam))
 
+// X-macro table (like glad): `params` is a whole parenthesized parameter list.
 #define LAPIS_GL_DECLARE(ret, name, params)                                                            \
-    using PFN_##name = ret (LAPIS_APIENTRY*) params;                                                   \
+    using PFN_##name = ret (LAPIS_APIENTRY*) params; /* NOLINT(bugprone-macro-parentheses) */          \
     extern PFN_##name name;
 LAPIS_GL_FUNCTIONS(LAPIS_GL_DECLARE)
 LAPIS_GL_OPTIONAL_FUNCTIONS(LAPIS_GL_DECLARE)

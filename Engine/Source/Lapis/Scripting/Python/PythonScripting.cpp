@@ -69,9 +69,9 @@ Scene* g_Scene = nullptr;         // scene whose script is currently running
 
 // ---- library loading -------------------------------------------------------------------
 // The Python runtime cannot be unloaded safely once initialized, so the library
-// is kept for the whole process (a function-local static that is never destroyed).
+// stays loaded for the whole process (see NoDestructor).
 SharedLibrary& PythonLibrary() {
-    static SharedLibrary* lib = new SharedLibrary();   // intentionally never freed: see above
+    static NoDestructor<SharedLibrary> lib;
     return *lib;
 }
 
@@ -679,7 +679,8 @@ void Host::DestroyEntity(EntityID id) {
 
 void Host::DestroyAll() {
     std::vector<u64> keys;
-    for (auto& [key, inst] : m_Instances) keys.push_back(key);
+    keys.reserve(m_Instances.size());
+    for (const auto& entry : m_Instances) keys.push_back(entry.first);
     for (u64 key : keys) DestroyEntity(Unpack(key));
 }
 
