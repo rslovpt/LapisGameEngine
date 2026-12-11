@@ -1,5 +1,7 @@
 #include "Lapis/UI/UIRenderer.h"
 
+#include <cmath>
+
 #include <algorithm>
 #include <cstring>
 
@@ -10,7 +12,7 @@
 namespace Lapis {
 
 namespace {
-    constexpr float FontPixels = 15.0f;   // UI units for text scale 1.0
+    constexpr float FontPixels = 13.3f;   // UI units for text scale 1.0 (Roboto 10pt, like Unreal's editor)
 
     int Base64Value(char c) {
         if (c >= 'A' && c <= 'Z') return c - 'A';
@@ -176,6 +178,28 @@ void UIRenderer::RectOutline(float x, float y, float w, float h, const Vec4& col
 void UIRenderer::Shadow(float x, float y, float w, float h, float radius, float softness, const Vec4& color) {
     float u, v; WhiteUV(u, v);
     Quad(size_t(-1), x, y, w, h, u, v, u, v, color, 3.0f, radius, softness, softness * 2.0f * m_Scale);
+}
+
+void UIRenderer::Line(float x0, float y0, float x1, float y1, float thickness, const Vec4& c) {
+    // A rotated quad around the segment. The shader's box distance runs in the
+    // segment's own frame (local coordinates along / across), so the edges get
+    // the same anti-aliasing as rectangles; the quad is 1 px larger for it.
+    const float s = m_Scale;
+    const float ax = x0 * s, ay = y0 * s;
+    const float dx = (x1 - x0) * s, dy = (y1 - y0) * s;
+    const float len = std::sqrt(dx * dx + dy * dy);
+    if (len < 1e-3f) return;
+    const float ux = dx / len, uy = dy / len, nx = -uy, ny = ux;
+    const float t = std::max(thickness * s, 0.5f), grow = 1.0f;
+    float u, v; WhiteUV(u, v);
+    const Vec4 clip = m_ClipStack.empty() ? Vec4(-1e9f, -1e9f, 1e9f, 1e9f) : m_ClipStack.back();
+    auto vert = [&](float along, float across) {   // along: 0..len, across: -t/2..t/2 (plus grow)
+        return UIVertex{ax + ux * along + nx * across, ay + uy * along + ny * across, u, v, c.x, c.y, c.z, c.w,
+                        along, across + t * 0.5f, len, t, 0.0f, 1.0f, 0.0f, 0.0f, clip.x, clip.y, clip.z, clip.w};
+    };
+    const float a0 = -grow, a1 = len + grow, c0 = -t * 0.5f - grow, c1 = t * 0.5f + grow;
+    const UIVertex q[6] = {vert(a0, c0), vert(a1, c0), vert(a1, c1), vert(a0, c0), vert(a1, c1), vert(a0, c1)};
+    m_Vertices.insert(m_Vertices.end(), q, q + 6);
 }
 
 void UIRenderer::IconImage(Icon icon, float x, float y, float size, const Vec4& tint) {

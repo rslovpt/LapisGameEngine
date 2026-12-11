@@ -196,7 +196,7 @@ PHASE 8c - Projects & export to standalone .exe
 [x] MakeRelease.bat: public release folder Release/LapisEngine-<version>/
     (+ .zip): prebuilt editor/player/packager/diagnostics with the C++ runtime
     linked in, templates, example projects, exported demos, docs, licenses
-[ ] Export Settings dialog before exporting: game name, version, platform
+[x] Export Settings dialog before exporting: game name, version, platform
     (Windows now; Linux/Mac/Android greyed out), output folder + Browse,
     startup scene, window mode/size, console/logging, graphics API; saved
     in project.lapis
@@ -323,11 +323,24 @@ PHASE 11 - Lapis Editor (Unreal-style)
 [ ] Frame generation / vendor upscalers wired up: AMD FSR 3, Intel XeSS,
     NVIDIA DLSS (+ Frame Generation) - need the DX12 / Vulkan backend
 
-[ ] EDITOR REDESIGN (Roblox Studio-like, not a copy): ribbon toolbar with
-    icon buttons + tabs (Home / Model / Test / View), Explorer tree with
-    per-type icons + search, Properties grid with categories, Toolbox (asset
-    library with thumbnails), Output + command bar, resizable/dockable panels,
-    polished dark theme, icon atlas
+[x] EDITOR REDESIGN v1 (Roblox Studio-like ribbon) - replaced by v2 below
+[x] EDITOR REDESIGN v2 (owner: "make it look like the Unreal Engine editor"):
+    UE5 "Starship" dark theme with colors measured from UE5 screenshots,
+    Roboto font, monochrome UE-style icons; menu bar (File / Edit / Window /
+    Tools / Help) with section headings, level / script document tabs, main
+    toolbar (save, content, Selection Mode, Quick Add, play group, Platforms,
+    Settings), viewport toolbar (tools, world, grid / rotation snap, camera,
+    speed, view mode, show flags, axis indicator), Place Actors (categories +
+    actors + project models), Outliner (columns, eye toggles, zebra rows,
+    footer), Details (name + Add, search filter, categories, colored X/Y/Z
+    fields, reset-to-default arrows), Content Browser (folders + asset tiles
+    with type colors; double-click opens levels / scripts, places models,
+    applies textures), Output Log (filters, search, monospace), bottom bar
+    (Content Drawer, Output Log, console command, save state), toast
+    notifications, unsaved-changes tracking, Q/W/E/R tool keys
+[ ] Editor next: drag assets from the Content Browser into the viewport,
+    multi-select (Ctrl/Shift click, box select), copy/paste, real thumbnails
+    for meshes/textures, World Settings tab, docking tabs by drag and drop
 [ ] Lapis MCP server for the editor (only if Blender -> editor import can't
     cover asset workflows)
 
@@ -358,7 +371,10 @@ PHASE 11c - Visual quality (Unreal-like)
 ------------------------------------------------------------------------------
 PHASE 11d - Asset pipeline + Blender
 ------------------------------------------------------------------------------
-[ ] glTF 2.0 importer (.glb / .gltf: meshes, materials, textures, hierarchy)
+[x] glTF 2.0 importer (.glb / .gltf / data URIs: meshes, hierarchy, material
+    base colors baked into vertex colors; hardened against malformed files)
+[x] OBJ: .mtl diffuse colors + vertex colors, 4x faster parser
+[ ] glTF textures (baseColorTexture) + per-primitive materials
 [ ] Asset pack made in Blender (via the Blender MCP): low-poly + detailed
     houses, trees, rocks, fences, crates, barrels, lamps, grass clumps;
     exported as .glb and used in stress tests and example scenes

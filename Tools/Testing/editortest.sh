@@ -29,31 +29,33 @@ X="python3 $HERE/xinput.py"
 shot() { import -window root "$OUT/$1.png" 2>/dev/null; }
 
 shot 01_editor
-# FILE > New Project...
+# File > New Project...  (menu rows, 24 units each: PROJECT heading, New Project...)
 $X move 60 15 , click 1 , sleep 0.6
 shot 02_file_menu
-$X move 100 46 , click 1 , sleep 0.8
+$X move 100 69 , click 1 , sleep 0.8
 # Name field (modal 640x470 centered -> fields under the template cards)
 $X move 600 382 , click 1 , sleep 0.2 , combo Control a , type TestGame , sleep 0.3
 shot 03_new_project_dialog
 $X move 889 604 , click 1 , sleep 3
 shot 04_project_created
-# Explorer: first object under Workspace
-$X move 1050 213 , click 1 , sleep 0.8
+# Outliner: first actor under the level row
+$X move 1050 221 , click 1 , sleep 0.8
 shot 05_selected_properties
-# Properties: drag Position X to the right
-$X move 1110 585 , drag 1 80 0 0.6 , sleep 0.6
+# Details: drag Location X to the right
+$X move 1107 520 , drag 1 80 0 0.6 , sleep 0.6
 shot 06_dragged_position
-# HOME tab tools + Play / Stop
+# Save the level (Ctrl+S) - the bottom bar switches back to "All Saved"
+$X move 700 400 , down Control , tap s , up Control , sleep 0.8
+# Play / Stop
 $X tap F5 , sleep 3 , key W 1.0 , sleep 1
 shot 07_playing
 $X tap Escape , sleep 0.5 , tap Escape , sleep 1.5
 shot 08_stopped
-# Command bar (bottom of the Output panel)
-$X move 700 765 , click 1 , sleep 0.3 , type 'print("hello from command")' , tap Enter , sleep 0.8
+# Console command field (bottom bar)
+$X move 450 786 , click 1 , sleep 0.3 , type 'print("hello from command")' , tap Enter , sleep 0.8
 shot 09_command
-# FILE > Export Game...
-$X move 60 15 , click 1 , sleep 0.6 , move 100 247 , click 1 , sleep 1
+# File > Export Game...
+$X move 60 15 , click 1 , sleep 0.6 , move 100 357 , click 1 , sleep 1
 shot 10_export_dialog
 $X move 919 689 , click 1 , sleep 5
 shot 11_exported
@@ -66,6 +68,7 @@ check() { if grep -q "$1" "$LOG"; then echo "PASS: $2"; else echo "FAIL: $2"; fa
 check "opened project 'Sandbox'"      "editor opens the last/default project"
 check "Created project 'TestGame'"    "FILE > New Project creates a project from a template"
 check "opened project 'TestGame'"     "the new project is opened"
+check "Saved Scenes/"                 "the level was saved"
 check "Editor: Play"                  "F5 starts play mode"
 check "Editor: Stop"                  "Esc stops play mode"
 check "hello from command"            "the command bar runs Luau"

@@ -1,17 +1,20 @@
 #pragma once
-// Lapis Editor - Roblox Studio / Unreal style editor shell.
+// Lapis Editor - editor shell laid out like Unreal Engine 5's level editor.
 //
-//   Top:     FILE menu + ribbon tabs (Home / Model / Test / View) with icon tools
-//   Left:    Toolbox (insert parts, lights, cameras, project models)
-//   Center:  viewport (scene or code editor tabs)
-//   Right:   Explorer (scene tree) over Properties (editable component grid)
-//   Bottom:  Output (log) + command bar (runs Luau)
+//   Top:     menu bar (File / Edit / Window / Tools / Help), document tabs
+//            (level / scripts), main toolbar (save, content, selection mode,
+//            quick add, play controls, platforms, settings)
+//   Left:    Place Actors (categories + actors to add, project models)
+//   Center:  viewport with its toolbar (tools, snapping, camera, view, show)
+//   Right:   Outliner (scene tree with columns) over Details (properties)
+//   Bottom:  Content Browser / Output Log tabs; bottom bar with the content
+//            drawer, output log, console command and save state
 //   Panels are resizable with splitters; the layout is saved in LapisEditor.ini.
 //
 // Files: Main.cpp (lifecycle, camera, gizmo, play mode, projects, editing),
-//        EditorLayout.cpp (ribbon, docking, viewport), EditorPanels.cpp
-//        (Explorer, Properties, Toolbox, Output), EditorDialogs.cpp (settings,
-//        export, new project).
+//        EditorLayout.cpp (menus, toolbars, docking, viewport, bottom bar),
+//        EditorPanels.cpp (Outliner, Details, Place Actors, Content Browser,
+//        Output Log), EditorDialogs.cpp (settings, export, new project).
 
 #include <atomic>
 #include <deque>
@@ -43,11 +46,12 @@ struct EditorSettings {
     std::string GraphicsAPI = "Auto";
     bool PerfPromptShown = false;
     bool ShowStats = true;
-    bool ShowExplorer = true, ShowProperties = true, ShowToolbox = true, ShowOutput = true;
+    bool ShowExplorer = true, ShowProperties = true, ShowToolbox = true, ShowOutput = true;   // Outliner, Details, Place Actors, bottom panel
+    int  BottomTab = 0;                       // 0 = Content Browser, 1 = Output Log
     float CameraSpeed = 8.0f;
     float UIScale = 1.0f;
     // Layout (UI units)
-    float LeftWidth = 230.0f, RightWidth = 330.0f, BottomHeight = 180.0f, RightSplit = 0.42f;
+    float LeftWidth = 270.0f, RightWidth = 340.0f, BottomHeight = 220.0f, RightSplit = 0.42f;
     // Snapping
     bool  Snap = false;
     float MoveSnap = 0.5f, RotateSnap = 15.0f;
@@ -90,7 +94,8 @@ private:
 };
 
 enum class GizmoMode { Select, Move, Scale, Rotate };
-enum class RibbonTab { Home, Model, Test, View };
+// Actors that Place Actors / Quick Add create.
+enum class ToolAction : u8 { Part, Sphere, Plane, Crate, Ball, Empty, PointLight, Sun, Camera, SpawnPoint, Trigger, Script, Count };
 
 class EditorApp : public Application {
 public:
@@ -112,24 +117,35 @@ protected:
 private:
     // ---- layout (EditorLayout.cpp) ----
     void ComputeLayout(float w, float h);
-    void DrawTopBar(UIContext& ui);
-    void DrawRibbon(UIContext& ui);
-    void DrawFileMenu(UIContext& ui);
+    void DrawMenuBar(UIContext& ui);
+    void DrawFileMenuItems(UIContext& ui);
+    void DrawDocumentTabs(UIContext& ui);
+    void DrawMainToolbar(UIContext& ui);
+    void DrawToolbarPopups(UIContext& ui);
+    void DrawViewportToolbar(UIContext& ui);
     void DrawViewportChrome(UIContext& ui);
     void DrawStatusBar(UIContext& ui);
-    float RibbonGroup(UIContext& ui, float x, const std::string& name, float width);
+    void DrawNotification(UIContext& ui);
+    // Toolbar button: icon, optional label and drop-down caret. Advances x.
+    bool ToolbarButton(UIContext& ui, float& x, float y, float h, Icon icon, const char* label, bool dropdown,
+                       const std::string& tooltip, bool enabled = true, bool active = false, bool darkBackground = false);
 
     // ---- panels (EditorPanels.cpp) ----
-    void DrawExplorer(UIContext& ui, float x, float y, float w, float h);
-    void DrawProperties(UIContext& ui, float x, float y, float w, float h);
-    void DrawToolbox(UIContext& ui, float x, float y, float w, float h);
-    void RunToolAction(int action);
-    void DrawOutput(UIContext& ui, float x, float y, float w, float h);
+    void DrawExplorer(UIContext& ui, float x, float y, float w, float h);     // Outliner
+    void DrawProperties(UIContext& ui, float x, float y, float w, float h);   // Details
+    void DrawToolbox(UIContext& ui, float x, float y, float w, float h);      // Place Actors
+    void RunToolAction(ToolAction action);
+    void DrawPanelPopups(UIContext& ui);     // panel menus, drawn on top of everything
+    void DrawBottomPanel(UIContext& ui, float x, float y, float w, float h);
+    void DrawContentBrowser(UIContext& ui, float x, float y, float w, float h);
+    void DrawOutput(UIContext& ui, float x, float y, float w, float h);       // Output Log
+    void DrawQuickAddItems(UIContext& ui);
+    void ActivateContentItem(size_t index);
     void DrawEntityContextMenu(UIContext& ui);
     void DrawAddComponentMenu(UIContext& ui);
     void DrawEnvironmentProperties(UIContext& ui, float x, float& y, float w);
     Icon EntityIcon(Entity e) const;
-    std::string EntityType(Entity e) const;
+    const char* EntityType(Entity e) const;
     void RunCommand(const std::string& command);
     void DrawColorPalette(UIContext& ui);
     void RefreshProjectFiles(bool force = false);
@@ -174,6 +190,7 @@ private:
     // ---- projects / scenes ----
     Ref<Scene> MakeScene();
     bool OpenProject(const std::string& dir);
+    bool OpenLevel(const std::string& relative);   // another scene of the project
     void NewUntitledScene();
     void NewDefaultScene();
     void SaveScene();
@@ -214,8 +231,11 @@ private:
 
     // Layout rectangles (UI units): x, y, w, h
     Vec4 m_Viewport{0, 0, 1, 1}, m_LeftDock, m_RightDock, m_BottomDock;
-    RibbonTab m_Tab = RibbonTab::Home;
     bool m_ShowCode = false;      // center shows the code editor instead of the scene
+    bool m_Dirty = false;         // unsaved changes in the level
+    std::string m_ScenePath;      // the open level, relative to the project (Save writes it)
+    std::string m_StatusShown;    // notification toast (Unreal-style, bottom right)
+    double m_StatusTime = -100.0;
 
     // Dialogs
     bool m_ShowSettings = false, m_ShowGraphics = false, m_ShowViewportQuality = false;
@@ -224,8 +244,17 @@ private:
     std::string m_NewProjectName = "MyGame", m_NewProjectDir;
     int m_NewProjectTemplate = 0;
 
-    // Explorer / Properties / Toolbox / Output
-    std::string m_ExplorerFilter, m_ToolboxFilter, m_Command;
+    // Outliner / Details / Place Actors / Content Browser / Output Log
+    std::string m_ExplorerFilter, m_ToolboxFilter, m_Command, m_DetailsFilter, m_OutputFilter, m_ContentFilter;
+    int  m_PlaceCategory = 1;                    // Place Actors: selected category
+    std::vector<u8> m_RecentActions;             // Place Actors: recently placed (newest first)
+    std::string m_ContentFolder;                 // Content Browser: current folder ("" = all)
+    struct ContentItem { std::string Path, Name; Icon Ic; Vec4 TypeColor; const char* Type; };
+    std::vector<ContentItem> m_ContentItems;     // cached per file scan
+    std::vector<std::string> m_ContentFolders;
+    std::vector<u32> m_ContentShown;             // scratch: filtered items
+    int  m_ContentSelected = -1;
+    float m_ContentScroll = 0.0f;
     std::vector<std::string> m_CommandHistory;
     float m_ExplorerScroll = 0, m_PropertiesScroll = 0, m_ToolboxScroll = 0, m_OutputScroll = 0;
     bool  m_OutputFollow = true, m_OutputErrorsOnly = false;
@@ -292,11 +321,12 @@ private:
     float m_Yaw = 0, m_Pitch = -15;
     bool m_Flying = false;
 
-    static constexpr float TopBarHeight = 30.0f;
-    static constexpr float RibbonHeight = 86.0f;
-    static constexpr float StatusHeight = 22.0f;
-    static constexpr float TabStripHeight = 28.0f;
-    static constexpr float SplitterSize = 5.0f;
+    static constexpr float MenuBarHeight = 30.0f;
+    static constexpr float DocTabHeight = 28.0f;
+    static constexpr float ToolbarHeight = 42.0f;
+    static constexpr float PanelGap = 3.0f;          // window background between panels (splitters live here)
+    static constexpr float StatusHeight = 28.0f;
+    static constexpr float ViewportToolbarHeight = 34.0f;
 };
 
 } // namespace LapisEditor

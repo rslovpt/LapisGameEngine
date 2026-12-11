@@ -17,6 +17,11 @@
 namespace Lapis {
 
 
+// Font indices for UIRenderer::Text.
+namespace Font {
+    constexpr int UI = 0, Code = 1, Bold = 2;
+}
+
 class UIRenderer : NonCopyable {
 public:
     UIRenderer();
@@ -33,6 +38,9 @@ public:
     void Rect(float x, float y, float w, float h, const Vec4& color, float radius = 0.0f);
     void RectOutline(float x, float y, float w, float h, const Vec4& color, float thickness = 1.0f, float radius = 0.0f);
     void Shadow(float x, float y, float w, float h, float radius, float softness, const Vec4& color);
+    void Circle(float cx, float cy, float radius, const Vec4& color) { Rect(cx - radius, cy - radius, 2 * radius, 2 * radius, color, radius); }
+    // Anti-aliased line segment of any angle.
+    void Line(float x0, float y0, float x1, float y1, float thickness, const Vec4& color);
 
     // Editor icons (Lapis/UI/Icons.h), drawn size x size, multiplied by tint.
     void IconImage(Icon icon, float x, float y, float size, const Vec4& tint = Vec4(1.0f));
@@ -43,9 +51,9 @@ public:
     void PopClip();
     Vec4 CurrentClip() const;      // x, y, w, h in logical units
 
-    // Default font size is 1.0 = 15 UI units. y is the top of the line.
+    // Default font size is 1.0 = 13.3 UI units. y is the top of the line.
     // Returns the x position after the text.
-    // font: 0 = UI font (proportional), 1 = code font (monospace).
+    // font: Font::UI (Roboto), Font::Code (monospace) or Font::Bold.
     float Text(float x, float y, std::string_view text, const Vec4& color, float scale = 1.0f, int font = 0);
     float TextWidth(std::string_view text, float scale = 1.0f, int font = 0) const;
     float LineHeight(float scale = 1.0f, int font = 0) const;

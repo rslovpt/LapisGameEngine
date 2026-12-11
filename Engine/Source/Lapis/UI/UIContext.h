@@ -24,35 +24,50 @@
 
 namespace Lapis {
 
+// 0xRRGGBB -> color (sRGB, as the UI draws it).
+inline Vec4 ColorHex(u32 rgb, float alpha = 1.0f) {
+    return {((rgb >> 16) & 0xFF) / 255.0f, ((rgb >> 8) & 0xFF) / 255.0f, (rgb & 0xFF) / 255.0f, alpha};
+}
+
 struct UIStyle {
-    // Dark theme (Roblox Studio / Unreal inspired).
-    Vec4 Text{0.87f, 0.88f, 0.90f, 1.0f};
-    Vec4 TextDim{0.57f, 0.59f, 0.63f, 1.0f};
-    Vec4 Background{0.145f, 0.148f, 0.16f, 1.0f};   // window / dock background
-    Vec4 Bar{0.165f, 0.168f, 0.18f, 1.0f};          // menu bar, ribbon
-    Vec4 Panel{0.18f, 0.183f, 0.196f, 1.0f};
-    Vec4 PanelHeader{0.215f, 0.22f, 0.235f, 1.0f};
-    Vec4 PanelAlt{0.195f, 0.198f, 0.212f, 1.0f};    // zebra rows / group backgrounds
-    Vec4 Popup{0.2f, 0.205f, 0.22f, 0.99f};
-    Vec4 Hover{0.2f, 0.45f, 0.85f, 1.0f};           // highlighted menu item
-    Vec4 HoverFill{1.0f, 1.0f, 1.0f, 0.06f};        // subtle hover background
-    Vec4 Active{0.17f, 0.37f, 0.7f, 1.0f};
-    Vec4 Selection{0.16f, 0.4f, 0.78f, 1.0f};
-    Vec4 Button{0.25f, 0.255f, 0.275f, 1.0f};
-    Vec4 Field{0.125f, 0.128f, 0.14f, 1.0f};        // text / number fields
-    Vec4 FieldBorder{0.3f, 0.31f, 0.33f, 1.0f};
-    Vec4 Border{0.08f, 0.08f, 0.09f, 1.0f};
-    Vec4 Separator{0.26f, 0.265f, 0.285f, 1.0f};
-    Vec4 Accent{0.38f, 0.66f, 1.0f, 1.0f};
-    Vec4 AxisX{0.86f, 0.3f, 0.3f, 1.0f};
-    Vec4 AxisY{0.4f, 0.78f, 0.35f, 1.0f};
-    Vec4 AxisZ{0.35f, 0.55f, 0.95f, 1.0f};
-    Vec4 ShadowColor{0.0f, 0.0f, 0.0f, 0.45f};
-    float BarHeight = 28.0f;
-    float ItemHeight = 25.0f;
+    // Unreal Engine 5 dark theme: colors measured from the UE5 editor
+    // ("Starship" style). UE's names in the comments.
+    Vec4 Text         = ColorHex(0xC0C0C0);   // Foreground
+    Vec4 TextBright   = ColorHex(0xFFFFFF);   // ForegroundHover
+    Vec4 TextDim      = ColorHex(0x808080);   // Hover2: secondary labels, column text
+    Vec4 TextDisabled = ColorHex(0x575757);
+    Vec4 Title        = ColorHex(0x151515);   // Title: menu / title bar
+    Vec4 Background   = ColorHex(0x151515);   // Background: window, tab wells, gaps between panels
+    Vec4 Bar          = ColorHex(0x242424);   // toolbars
+    Vec4 Panel        = ColorHex(0x242424);   // Panel
+    Vec4 PanelHeader  = ColorHex(0x2F2F2F);   // Header: category and column headers
+    Vec4 PanelAlt     = ColorHex(0x1A1A1A);   // Recessed: lists (zebra rows on Background)
+    Vec4 Popup        = ColorHex(0x242424);   // menus, combo lists, tooltips
+    Vec4 Hover        = ColorHex(0x575757);   // Hover: button hover
+    Vec4 HoverFill{1.0f, 1.0f, 1.0f, 0.06f};  // row hover
+    Vec4 Active       = ColorHex(0x0070E0);   // toggled on / pressed
+    Vec4 Selection    = ColorHex(0x0070E0);   // Select
+    Vec4 SelectionInactive = ColorHex(0x3F566E);   // SelectInactive
+    Vec4 Primary      = ColorHex(0x0070E0);   // Primary: main buttons, menu highlight
+    Vec4 PrimaryHover = ColorHex(0x0E86FF);   // PrimaryHover
+    Vec4 Button       = ColorHex(0x383838);   // Secondary / Dropdown
+    Vec4 Field        = ColorHex(0x0F0F0F);   // Input
+    Vec4 FieldBorder  = ColorHex(0x383838);   // InputOutline
+    Vec4 Border       = ColorHex(0x0F0F0F);   // dark outlines
+    Vec4 Separator    = ColorHex(0x383838);
+    Vec4 Accent       = ColorHex(0x26BBFF);   // AccentBlue: highlights, links
+    Vec4 Green        = ColorHex(0x8BC24A);   // AccentGreen: Play
+    Vec4 Warning      = ColorHex(0xFFB800);
+    Vec4 Error        = ColorHex(0xEF3535);
+    Vec4 AxisX        = ColorHex(0xCA2602);   // X / Y / Z marks of vector fields
+    Vec4 AxisY        = ColorHex(0x5A9400);
+    Vec4 AxisZ        = ColorHex(0x2665B9);
+    Vec4 ShadowColor{0.0f, 0.0f, 0.0f, 0.5f};
+    float BarHeight = 30.0f;      // menu bar
+    float ItemHeight = 24.0f;     // menu items, settings rows
     float Padding = 8.0f;
     float Rounding = 4.0f;
-    float PopupRounding = 6.0f;
+    float PopupRounding = 4.0f;
     float LabelColumn = 0.46f;    // settings rows: fraction of the width used by the label
 };
 
@@ -74,7 +89,7 @@ public:
     bool AnyMenuOpen() const { return !m_OpenPath.empty(); }
 
     // --- menu bar -----------------------------------------------------------------
-    bool BeginMenuBar();
+    bool BeginMenuBar(float startX = 6.0f);   // menus start at startX (room for a logo)
     void EndMenuBar();
     bool BeginMenu(const std::string& label, bool enabled = true);
     void EndMenu();
@@ -93,6 +108,15 @@ public:
 
     // Standalone button at an absolute position (toolbars).
     bool ButtonAt(const std::string& label, float x, float y, float w, float h, bool active = false);
+    // Blue call-to-action button (dialog OK, "Create", "Export").
+    bool PrimaryButtonAt(const std::string& label, float x, float y, float w, float h, bool enabled = true);
+    // Rounded search field with a magnifier icon (filters lists live).
+    bool SearchBox(const std::string& id, std::string& value, float x, float y, float w, float h,
+                   const std::string& placeholder = "Search...");
+    // Section heading inside a menu ("LEVEL", "PROJECT", ...).
+    void MenuHeading(const std::string& text);
+    // Vertical scrollbar for a custom list; updates scroll from dragging the thumb.
+    void Scrollbar(const std::string& id, float x, float y, float h, float content, float& scroll);
 
     // ---- settings widgets (label column + control column, full panel width) ----
     bool Tabs(const std::vector<std::string>& tabs, int& current);
@@ -175,9 +199,14 @@ public:
     // Docked panel with a title bar (icon + title + optional close button).
     // Content is clipped; returns false if *open was set to false by the close button.
     bool BeginDock(const std::string& title, Icon icon, float x, float y, float w, float h, bool* open = nullptr);
+    // Same with several tabs in the tab well; `active` changes when a tab is clicked.
+    bool BeginDockTabs(const Icon* icons, const char* const* titles, int count, int& active, float x, float y, float w, float h,
+                       bool* open = nullptr);
+    static constexpr float DockHeaderHeight = 28.0f;
     void EndDock();
 
-    void Tooltip(const std::string& text);
+    void Tooltip(const std::string& text);          // for the last widget, when hovered
+    void ShowTooltip(const std::string& text);      // caller knows the item is hovered
 
     // Free-form floating overlay (palettes, pickers) drawn after everything
     // else: blocks clicks to what's underneath like a popup.

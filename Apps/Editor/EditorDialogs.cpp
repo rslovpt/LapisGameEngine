@@ -20,29 +20,16 @@ namespace {
 
     // Footer buttons of a modal: returns 1 for the primary (right) button, 2 for the secondary.
     int ModalButtons(UIContext& ui, float x, float y, float w, const char* primary, const char* secondary, bool primaryEnabled = true) {
-        UIRenderer& r = ui.Renderer();
         const float bw = 110, bh = 30;
-        int result = 0;
         const float px = x + w - bw, sx = px - bw - 10;
-        if (secondary) {
-            const bool hov = ui.IsHovered(sx, y, bw, bh);
-            r.Rect(sx, y, bw, bh, hov ? ui.Style.Button * 1.25f : ui.Style.Button, ui.Style.Rounding);
-            r.Text(sx + (bw - r.TextWidth(secondary)) * 0.5f, y + (bh - r.LineHeight()) * 0.5f, secondary, ui.Style.Text);
-            if (hov && ui.MousePressed()) result = 2;
-        }
-        const bool hov = primaryEnabled && ui.IsHovered(px, y, bw, bh);
-        r.Rect(px, y, bw, bh, !primaryEnabled ? ui.Style.Button : hov ? ui.Style.Hover : ui.Style.Selection, ui.Style.Rounding);
-        r.Text(px + (bw - r.TextWidth(primary)) * 0.5f, y + (bh - r.LineHeight()) * 0.5f, primary, primaryEnabled ? Vec4(1.0f) : ui.Style.TextDim);
-        if (hov && ui.MousePressed()) result = 1;
+        int result = 0;
+        if (secondary && ui.ButtonAt(secondary, sx, y, bw, bh)) result = 2;
+        if (ui.PrimaryButtonAt(primary, px, y, bw, bh, primaryEnabled)) result = 1;
         return result;
     }
 
     bool SmallButton(UIContext& ui, const std::string& label, float x, float y, float w, float h) {
-        UIRenderer& r = ui.Renderer();
-        const bool hov = ui.IsHovered(x, y, w, h);
-        r.Rect(x, y, w, h, hov ? ui.Style.Hover : ui.Style.Button, ui.Style.Rounding);
-        r.Text(x + (w - r.TextWidth(label, 0.9f)) * 0.5f, y + (h - r.LineHeight(0.9f)) * 0.5f, label, ui.Style.Text, 0.9f);
-        return hov && ui.MousePressed();
+        return ui.ButtonAt(label, x, y, w, h);
     }
 }
 
@@ -193,7 +180,7 @@ void EditorApp::DrawSettingsDialog(UIContext& ui) {
         int current = 0;
         for (int i = 0; i < 4; ++i) if (values[i] == m_Settings.GraphicsAPI) current = i;
         if (ui.Option("Graphics API", current, names, reasons)) { m_Settings.GraphicsAPI = values[current]; m_Settings.Save(); }
-        if (RHI::ResolveAPIChoice(m_Settings.GraphicsAPI) != info.Api) ui.Label("Restart the editor to switch the graphics API.", &ui.Style.Accent);
+        if (RHI::ResolveAPIChoice(m_Settings.GraphicsAPI) != info.Api) ui.Label("Restart the editor to switch the graphics API.", &ui.Style.Warning);
     }
     if (ui.Button("Viewport quality...", 180)) { m_ShowViewportQuality = true; m_ShowSettings = false; }
     ui.Heading("Scripting");
@@ -236,8 +223,8 @@ void EditorApp::DrawNewProjectDialog(UIContext& ui) {
         const float tx = cx + i * (cardW + 10);
         const bool sel = m_NewProjectTemplate == i;
         const bool hov = ui.IsHovered(tx, cy, cardW, cardH);
-        r.Rect(tx, cy, cardW, cardH, sel ? ui.Style.Selection * Vec4(1, 1, 1, 0.35f) : hov ? ui.Style.HoverFill * Vec4(1, 1, 1, 2) : ui.Style.PanelAlt, 6);
-        r.RectOutline(tx, cy, cardW, cardH, sel ? ui.Style.Accent : ui.Style.FieldBorder, sel ? 2.0f : 1.0f, 6);
+        r.Rect(tx, cy, cardW, cardH, hov && !sel ? ui.Style.Button : ui.Style.PanelHeader, 4);
+        r.RectOutline(tx, cy, cardW, cardH, sel ? ui.Style.Primary : ui.Style.FieldBorder, sel ? 2.0f : 1.0f, 4);
         r.IconImage(kTemplates[i].Ic, tx + (cardW - 40) * 0.5f, cy + 10, 40);
         r.Text(tx + (cardW - r.TextWidth(kTemplates[i].Name)) * 0.5f, cy + 56, kTemplates[i].Name, ui.Style.Text);
         // Wrap the description into two short lines.
@@ -303,8 +290,9 @@ void EditorApp::DrawExportDialog(UIContext& ui) {
     bool changed = false;
     auto label = [&](const char* text) { r.Text(cx, cy + 5, text, ui.Style.TextDim, 0.9f); };
     auto heading = [&](const char* text) {
-        r.Text(cx, cy, text, ui.Style.Accent, 0.95f);
-        r.Rect(cx + r.TextWidth(text, 0.95f) + 8, cy + 9, inner - r.TextWidth(text, 0.95f) - 8, 1, ui.Style.Separator);
+        r.Text(cx, cy, text, ui.Style.TextBright, 0.95f, Font::Bold);
+        const float tw = r.TextWidth(text, 0.95f, Font::Bold);
+        r.Rect(cx + tw + 8, cy + 9, inner - tw - 8, 1, ui.Style.Separator);
         cy += 24;
     };
 

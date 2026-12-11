@@ -433,9 +433,11 @@ void CodeEditor::Draw(UIContext& ui, Window& window, float x, float y, float w, 
     const Vec2 mouse = Input::GetMousePosition() / r.GetScale();
     const bool mouseInside = mouse.x >= x && mouse.x < x + w && mouse.y >= y && mouse.y < y + h;
 
-    r.Shadow(x + 2, y + 4, w, h, 6.0f, 12.0f, st.ShadowColor);
-    r.Rect(x, y, w, h, {0.10f, 0.105f, 0.12f, 0.98f}, 6.0f);
-    r.RectOutline(x, y, w, h, m_Focused ? Vec4(st.Accent.x, st.Accent.y, st.Accent.z, 0.8f) : st.Border, 1.0f, 6.0f);
+    // Unreal-style document panel: tab well on the window background, the
+    // text area on the recessed color.
+    r.Rect(x, y, w, h, st.Background);
+    r.Rect(x, y + 28, w, h - 28, st.PanelAlt);
+    if (m_Focused) r.RectOutline(x, y + 28, w, h - 28, st.Primary * Vec4(1, 1, 1, 0.6f), 1.0f);
 
     // Tabs
     const float tabH = 28.0f;
@@ -443,14 +445,16 @@ void CodeEditor::Draw(UIContext& ui, Window& window, float x, float y, float w, 
     int closeTab = -1;
     for (int i = 0; i < (int)m_Docs.size(); ++i) {
         const std::string label = m_Docs[i].Name + (m_Docs[i].Dirty ? " *" : "");
-        const float tw = r.TextWidth(label) + 40.0f;
+        const float tw = r.TextWidth(label) + 54.0f;
         const bool active = i == m_Active;
         const bool hover = mouse.x >= tx && mouse.x < tx + tw && mouse.y >= y + 4 && mouse.y < y + tabH;
-        r.Rect(tx, y + 4, tw, tabH - 4, active ? Vec4(0.18f, 0.19f, 0.23f, 1) : hover ? st.Button : Vec4(0.13f, 0.135f, 0.155f, 1), 5.0f);
-        r.Text(tx + 10, y + 4 + (tabH - 4 - r.LineHeight()) * 0.5f, label, active ? st.Text : st.TextDim);
+        if (active) r.Rect(tx, y + 3, tw, tabH - 3 + 4, st.PanelAlt, 4.0f);
+        else if (hover) r.Rect(tx, y + 3, tw, tabH - 6, st.PanelHeader, 4.0f);
+        r.IconImage(Icon::ScriptMono, tx + 8, y + 3 + (tabH - 3 - 14) * 0.5f, 14, active ? st.Text : st.TextDim);
+        r.Text(tx + 27, y + 3 + (tabH - 3 - r.LineHeight()) * 0.5f, label, active ? st.TextBright : st.TextDim);
         const float cx = tx + tw - 20;
         const bool hoverClose = hover && mouse.x >= cx;
-        r.Text(cx + 4, y + 4 + (tabH - 4 - r.LineHeight()) * 0.5f, "x", hoverClose ? Vec4(1, 0.5f, 0.5f, 1) : st.TextDim);
+        r.IconImage(Icon::CloseMono, cx + 2, y + 3 + (tabH - 3 - 12) * 0.5f, 12, hoverClose ? st.TextBright : st.TextDim);
         if (hover && Input::WasMousePressed(MouseButton::Left) && !ui.IsMessageOpen()) {
             if (hoverClose) closeTab = i; else { m_Active = i; m_Focused = true; }
         }
@@ -518,7 +522,7 @@ void CodeEditor::Draw(UIContext& ui, Window& window, float x, float y, float w, 
     const int first = (int)d->ScrollY;
     for (int l = 0; l < first && l < (int)d->Lines.size(); ++l) Highlight(d->Lines[l], python, block);
 
-    r.Rect(x + 1, textTop - 2, gutter, textH + 2, {0.085f, 0.09f, 0.105f, 1});
+    r.Rect(x + 1, textTop - 2, gutter, textH + 2, st.Background);
     for (int i = 0; i < visibleLines && first + i < (int)d->Lines.size(); ++i) {
         const int l = first + i;
         const float ly = textTop + i * lineH;
@@ -528,10 +532,10 @@ void CodeEditor::Draw(UIContext& ui, Window& window, float x, float y, float w, 
         if (selection && l >= sl0 && l <= sl1) {
             const int a = l == sl0 ? sc0 : 0;
             const int b = l == sl1 ? sc1 : (int)text.size() + 1;
-            r.Rect(textX + a * charW, ly, std::max(1, b - a) * charW, lineH, {0.25f, 0.45f, 0.85f, 0.45f});
+            r.Rect(textX + a * charW, ly, std::max(1, b - a) * charW, lineH, {0.0f, 0.44f, 0.88f, 0.45f});
         }
         const std::string num = std::to_string(l + 1);
-        r.Text(x + gutter - 6 - num.size() * charW, ly, num, l == d->Line ? st.Text : Vec4(0.4f, 0.42f, 0.48f, 1), 1.0f, 1);
+        r.Text(x + gutter - 6 - num.size() * charW, ly, num, l == d->Line ? st.Text : st.TextDisabled, 1.0f, 1);
         const int maxCols = std::max(0, (int)((x + w - 10 - textX) / charW)); // clip at the panel edge
         for (const Span& s : Highlight(text, python, block)) {
             if (s.Start >= maxCols) break;
@@ -545,7 +549,7 @@ void CodeEditor::Draw(UIContext& ui, Window& window, float x, float y, float w, 
 
     // Status line
     const float sy = y + h - statusH;
-    r.Rect(x + 1, sy, w - 2, statusH - 1, {0.085f, 0.09f, 0.105f, 1});
+    r.Rect(x + 1, sy, w - 2, statusH - 1, st.PanelHeader);
     std::string status = Format("Ln {}, Col {}   |   {}   |   Ctrl+S save, Ctrl+Z undo, Esc leave editor",
                                 d->Line + 1, d->Col + 1, python ? "Python" : "Luau");
     Vec4 statusColor = st.TextDim;

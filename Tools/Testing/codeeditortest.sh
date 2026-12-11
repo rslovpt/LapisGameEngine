@@ -22,8 +22,8 @@ ED=$!
 for i in $(seq 1 60); do grep -q "opened project" "$OUT/editor.log" 2>/dev/null && break; sleep 0.5; done
 sleep 2
 X="python3 $HERE/xinput.py"
-# FILE > New Luau Script  (rows: New Project, Open Project, Save, New Scene, sep, New Luau Script)
-$X move 60 15 , click 1 , sleep 0.6 , move 100 165 , click 1 , sleep 1.5
+# File > New Luau Script  (File menu, CREATE section)
+$X move 60 15 , click 1 , sleep 0.6 , move 100 261 , click 1 , sleep 1.5
 # Click into the text (the code editor fills the viewport area), jump to the end, type a line and save.
 $X move 590 300 , click 1 , down Control , tap End , up Control , tap Enter , type print 1234 , sleep 0.3
 $X down Control , tap s , up Control , sleep 1

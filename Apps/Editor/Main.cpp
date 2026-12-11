@@ -194,6 +194,12 @@ void EditorApp::OnUpdate(float dt) {
         if (ctrl && Input::WasKeyPressed(Key::G)) GroupSelected();
         if (Input::WasKeyPressed(Key::Delete)) DeleteSelected();
         if (Input::WasKeyPressed(Key::F) && !ctrl) FocusSelected();
+        if (!ctrl && !m_Flying && !Input::IsMouseDown(MouseButton::Right)) {   // Unreal's tool keys
+            if (Input::WasKeyPressed(Key::Q)) m_GizmoMode = GizmoMode::Select;
+            if (Input::WasKeyPressed(Key::W)) m_GizmoMode = GizmoMode::Move;
+            if (Input::WasKeyPressed(Key::E)) m_GizmoMode = GizmoMode::Rotate;
+            if (Input::WasKeyPressed(Key::R)) m_GizmoMode = GizmoMode::Scale;
+        }
         if (ctrl && Input::WasKeyPressed(Key::D1)) m_GizmoMode = GizmoMode::Select;
         if (ctrl && Input::WasKeyPressed(Key::D2)) m_GizmoMode = GizmoMode::Move;
         if (ctrl && Input::WasKeyPressed(Key::D3)) m_GizmoMode = GizmoMode::Scale;
@@ -511,6 +517,7 @@ void UndoHistory::Trim() {
 void EditorApp::RecordUndo() {
     if (m_Playing) return;
     m_History.Record(SceneSerializer::Serialize(*GetScene()));
+    m_Dirty = true;     // every edit records undo first
 }
 
 void EditorApp::RestoreSnapshot(const std::string& text) {
@@ -527,12 +534,14 @@ void EditorApp::RestoreSnapshot(const std::string& text) {
 void EditorApp::Undo() {
     if (m_Playing || !m_History.CanUndo()) return;
     RestoreSnapshot(m_History.Undo(SceneSerializer::Serialize(*GetScene())));
+    m_Dirty = true;
     m_Status = "Undo";
 }
 
 void EditorApp::Redo() {
     if (m_Playing || !m_History.CanRedo()) return;
     RestoreSnapshot(m_History.Redo(SceneSerializer::Serialize(*GetScene())));
+    m_Dirty = true;
     m_Status = "Redo";
 }
 
@@ -587,9 +596,11 @@ bool EditorApp::OpenProject(const std::string& dir) {
     if (m_Settings.PreviewGameGraphics) ApplyEditorGraphics();
     m_History.Clear();
     auto scene = MakeScene();
-    if (!SceneSerializer::Load(*scene, m_Project.Path(m_Project.StartupScene)))
+    m_ScenePath = m_Project.StartupScene;
+    if (!SceneSerializer::Load(*scene, m_Project.Path(m_ScenePath)))
         m_Status = "Startup scene missing - created an empty scene";
     SetScene(scene);
+    m_Dirty = false;
     m_Selected = {};
     m_EulerEntity = {};
     m_Collapsed.clear();
@@ -602,6 +613,24 @@ bool EditorApp::OpenProject(const std::string& dir) {
     m_Spec.Window.Title = "Lapis Editor - " + m_Project.Name;
     if (m_Status.empty() || m_Status.rfind("Could not", 0) == 0) m_Status = "Opened project '" + m_Project.Name + "'";
     LAPIS_INFO("Editor: opened project '{}' ({})", m_Project.Name, m_Project.Directory);
+    return true;
+}
+
+bool EditorApp::OpenLevel(const std::string& relative) {
+    if (m_Project.Directory.empty() || m_Playing) return false;
+    auto scene = MakeScene();
+    if (!SceneSerializer::Load(*scene, m_Project.Path(relative))) {
+        m_Status = "Could not open level " + relative;
+        return false;
+    }
+    m_History.Clear();
+    SetScene(scene);
+    m_ScenePath = relative;
+    m_Selected = {};
+    m_EulerEntity = {};
+    m_Collapsed.clear();
+    m_Dirty = false;
+    m_Status = "Opened level " + relative;
     return true;
 }
 
@@ -644,10 +673,13 @@ void EditorApp::SaveScene() {
         GetUI().OpenMessage("Save", "Create or open a project first (File > New Project or File > Open Project).");
         return;
     }
-    const std::string path = m_Project.Path(m_Project.StartupScene);
+    if (m_ScenePath.empty()) m_ScenePath = m_Project.StartupScene;
+    const std::string path = m_Project.Path(m_ScenePath);
     std::error_code ec;
     fs::create_directories(fs::path(path).parent_path(), ec);
-    m_Status = SceneSerializer::Save(*GetScene(), path) ? "Saved " + m_Project.StartupScene : "Save FAILED: " + path;
+    const bool ok = SceneSerializer::Save(*GetScene(), path);
+    m_Status = ok ? "Saved " + m_ScenePath : "Save FAILED: " + path;
+    if (ok) m_Dirty = false;
     LAPIS_INFO("{}", m_Status);
 }
 

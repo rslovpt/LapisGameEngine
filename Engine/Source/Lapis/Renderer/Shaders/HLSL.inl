@@ -622,7 +622,7 @@ float4 PSMain(VSOut i) : SV_Target {
     if (mode < 0.5) {
         float d = t0.Sample(sLinearClamp, i.UV).r;
         float w = max(fwidth(d) * 0.75, 0.0001);
-        alpha = smoothstep(0.5 - w, 0.5 + w, d);
+        alpha = smoothstep(0.5 - w * 1.3, 0.5 + w * 0.7, d);
     } else {
         float2 halfSize = i.Rect.zw * 0.5;
         float r = min(i.Params.x, min(halfSize.x, halfSize.y));

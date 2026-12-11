@@ -69,13 +69,15 @@ void UIContext::EndFrame(u32 targetFBO) {
 
     // Tooltip after hovering the same item for a moment.
     if (m_HoverKey.empty() || m_HoverKey != m_TooltipKey) { m_TooltipKey = m_HoverKey; m_HoverStart = m_Clock; }
-    if (!m_TooltipText.empty() && m_Clock - m_HoverStart > 0.45 && !m_MouseDown) {
+    // No tooltips over an open menu, combo list or while dragging.
+    const bool popupOpen = !m_OpenPath.empty() || m_Combo.ID != 0;
+    if (!m_TooltipText.empty() && m_Clock - m_HoverStart > 0.45 && !m_MouseDown && !popupOpen) {
         const float w = m_R.TextWidth(m_TooltipText) + 16, h = m_R.LineHeight() + 10;
         float x = std::min(m_Mouse.x + 14, m_Width - w - 4), y = m_Mouse.y + 20;
         if (y + h > m_Height) y = m_Mouse.y - h - 6;
         m_R.Shadow(x + 1, y + 3, w, h, 4, 8, Style.ShadowColor);
-        m_R.Rect(x, y, w, h, {0.1f, 0.105f, 0.115f, 0.98f}, 4);
-        m_R.RectOutline(x, y, w, h, Style.FieldBorder, 1, 4);
+        m_R.Rect(x, y, w, h, Style.PanelAlt, 3);
+        m_R.RectOutline(x, y, w, h, Style.Separator, 1, 3);
         m_R.Text(x + 8, y + 5, m_TooltipText, Style.Text);
     }
     if (IsMessageOpen()) DrawMessage();
@@ -101,12 +103,11 @@ bool UIContext::IsRightClicked(float x, float y, float w, float h) const {
 // =============================================================================
 // Menu bar
 // =============================================================================
-bool UIContext::BeginMenuBar() {
+bool UIContext::BeginMenuBar(float startX) {
     const Rect bar{0, 0, m_Width, Style.BarHeight};
-    m_R.Rect(bar.X, bar.Y, bar.W, bar.H, Style.Bar);
-    m_R.Rect(0, bar.H - 1, bar.W, 1, Style.Border);
+    m_R.Rect(bar.X, bar.Y, bar.W, bar.H, Style.Title);
     AddHitRect(bar);
-    m_BarCursorX = 6.0f;
+    m_BarCursorX = startX;
     m_InMenuBar = true;
     return true;
 }
@@ -134,12 +135,13 @@ bool UIContext::BeginMenu(const std::string& label, bool enabled) {
             m_OpenPath = {label};   // slide between menus while one is open
             nowOpen = true;
         }
-        if (nowOpen || hovered) m_R.Rect(r.X + 1, r.Y + 3, r.W - 2, r.H - 6, nowOpen ? Style.Active : Style.Button, Style.Rounding);
-        m_R.Text(r.X + 9, (Style.BarHeight - m_R.LineHeight()) * 0.5f, label, enabled ? Style.Text : Style.TextDim);
+        if (nowOpen || hovered) m_R.Rect(r.X + 1, r.Y + 4, r.W - 2, r.H - 8, nowOpen ? Style.Button : Style.PanelHeader, 3.0f);
+        m_R.Text(r.X + 9, (Style.BarHeight - m_R.LineHeight()) * 0.5f, label,
+                 !enabled ? Style.TextDisabled : (nowOpen || hovered) ? Style.TextBright : Style.Text);
         if (!nowOpen) return false;
 
         const size_t shadow = m_R.ReserveShadow();
-        m_MenuStack.push_back({r.X, Style.BarHeight, PopupWidth, Style.BarHeight + 4, shadow, m_R.ReserveRect(), label});
+        m_MenuStack.push_back({r.X, Style.BarHeight - 1, PopupWidth, Style.BarHeight + 3, shadow, m_R.ReserveRect(), label});
         m_BuildingPopup = true;
         return true;
     }
@@ -156,9 +158,9 @@ bool UIContext::BeginMenu(const std::string& label, bool enabled) {
     }
     const bool nowOpen = enabled && m_OpenPath.size() > depth && m_OpenPath[depth] == label;
     if (hovered && m_MousePressed) m_MenuClickConsumed = true;
-    if (nowOpen || hovered) m_R.Rect(r.X, r.Y, r.W, r.H, Style.Hover, Style.Rounding);
-    m_R.Text(r.X + 22, r.Y + textY, label, enabled ? Style.Text : Style.TextDim);
-    m_R.Text(r.X + r.W - 16, r.Y + textY, ">", Style.TextDim);
+    if (nowOpen || hovered) m_R.Rect(r.X, r.Y, r.W, r.H, Style.Primary, 2.0f);
+    m_R.Text(r.X + 26, r.Y + textY, label, !enabled ? Style.TextDisabled : (nowOpen || hovered) ? Style.TextBright : Style.Text);
+    m_R.IconImage(Icon::ArrowRight, r.X + r.W - 16, r.Y + (r.H - 10) * 0.5f, 10, (nowOpen || hovered) ? Style.TextBright : Style.TextDim);
     if (!nowOpen) return false;
 
     const size_t shadow = m_R.ReserveShadow();
@@ -171,9 +173,9 @@ void UIContext::EndMenu() {
     const MenuLevel lvl = m_MenuStack.back();
     m_MenuStack.pop_back();
     const float h = lvl.CursorY - lvl.Y + 4;
-    m_R.SetShadow(lvl.Shadow, lvl.X + 2, lvl.Y + 4, lvl.W, h, Style.PopupRounding, 10.0f, Style.ShadowColor);
+    m_R.SetShadow(lvl.Shadow, lvl.X + 2, lvl.Y + 5, lvl.W, h, Style.PopupRounding, 12.0f, Style.ShadowColor);
     m_R.SetRect(lvl.Background, lvl.X, lvl.Y, lvl.W, h, Style.Popup, Style.PopupRounding);
-    m_R.RectOutline(lvl.X, lvl.Y, lvl.W, h, Style.Border, 1.0f, Style.PopupRounding);
+    m_R.RectOutline(lvl.X, lvl.Y, lvl.W, h, Style.Separator, 1.0f, Style.PopupRounding);
     m_PopupRects.push_back({lvl.X, lvl.Y, lvl.W, h});
     if (lvl.Label.rfind("#popup:", 0) == 0) m_LastPopupHeight = h;
     m_BuildingPopup = !m_MenuStack.empty();
@@ -189,10 +191,13 @@ bool UIContext::MenuItem(const std::string& label, const std::string& shortcut, 
 
     const bool hovered = Hovered(r);
     if (hovered && m_OpenPath.size() > depth) m_OpenPath.resize(depth); // close sibling submenus
-    if (hovered && enabled) m_R.Rect(r.X, r.Y, r.W, r.H, Style.Hover, Style.Rounding);
-    if (checked) m_R.Rect(r.X + 7, r.Y + r.H * 0.5f - 4, 8, 8, Style.Accent, 2.0f);
-    m_R.Text(r.X + 22, textY, label, enabled ? Style.Text : Style.TextDim);
-    if (!shortcut.empty()) m_R.Text(r.X + r.W - 10 - m_R.TextWidth(shortcut), textY, shortcut, Style.TextDim);
+    const bool lit = hovered && enabled;
+    if (lit) m_R.Rect(r.X, r.Y, r.W, r.H, Style.Primary, 2.0f);
+    if (checked) m_R.IconImage(Icon::Check, r.X + 6, r.Y + (r.H - 14) * 0.5f, 14, lit ? Style.TextBright : Style.Accent);
+    m_R.Text(r.X + 26, textY, label, !enabled ? Style.TextDisabled : lit ? Style.TextBright : Style.Text);
+    if (!shortcut.empty())
+        m_R.Text(r.X + r.W - 10 - m_R.TextWidth(shortcut, 0.92f), r.Y + (Style.ItemHeight - m_R.LineHeight(0.92f)) * 0.5f, shortcut,
+                 lit ? Style.TextBright : Style.TextDim, 0.92f);
 
     if (hovered && m_MousePressed) {
         m_MenuClickConsumed = true;
@@ -204,8 +209,18 @@ bool UIContext::MenuItem(const std::string& label, const std::string& shortcut, 
 void UIContext::MenuSeparator() {
     if (m_MenuStack.empty()) return;
     MenuLevel& lvl = m_MenuStack.back();
-    m_R.Rect(lvl.X + 10, lvl.CursorY + 3, lvl.W - 20, 1, Style.Border);
-    lvl.CursorY += 7;
+    m_R.Rect(lvl.X + 8, lvl.CursorY + 4, lvl.W - 16, 1, Style.Separator);
+    lvl.CursorY += 9;
+}
+
+void UIContext::MenuHeading(const std::string& text) {
+    if (m_MenuStack.empty()) return;
+    MenuLevel& lvl = m_MenuStack.back();
+    const float h = 24.0f;
+    const float tw = m_R.TextWidth(text, 0.78f, Font::Bold);
+    m_R.Text(lvl.X + 10, lvl.CursorY + (h - m_R.LineHeight(0.78f)) * 0.5f + 1, text, Style.TextDim, 0.78f, Font::Bold);
+    m_R.Rect(lvl.X + 18 + tw, lvl.CursorY + h * 0.5f + 1, lvl.W - tw - 28, 1, Style.Separator);
+    lvl.CursorY += h;
 }
 
 // =============================================================================
@@ -218,7 +233,7 @@ void UIContext::BeginPanel(const std::string& title, float x, float y, float w, 
     m_LastY = y;
     m_R.Rect(x, y, w, h, Style.Panel);
     m_R.Rect(x, y, w, Style.ItemHeight, Style.PanelHeader);
-    m_R.Text(x + Style.Padding, y + (Style.ItemHeight - m_R.LineHeight()) * 0.5f, title, Style.Text);
+    m_R.Text(x + Style.Padding, y + (Style.ItemHeight - m_R.LineHeight()) * 0.5f, title, Style.Text, 1.0f, Font::Bold);
     m_R.RectOutline(x, y, w, h, Style.Border);
     AddHitRect(m_Panel);
     m_CursorX = x + Style.Padding;
@@ -250,8 +265,8 @@ bool UIContext::Button(const std::string& label, float width) {
     if (y + Style.ItemHeight > m_Panel.Y + m_Panel.H) return false;
     const Rect r{x, y, w, Style.ItemHeight - 2};
     const bool hovered = Hovered(r);
-    m_R.Rect(r.X, r.Y, r.W, r.H, hovered ? (m_MouseDown ? Style.Active : Style.Hover) : Style.Button, Style.Rounding);
-    m_R.Text(r.X + (w - m_R.TextWidth(label)) * 0.5f, r.Y + (r.H - m_R.LineHeight()) * 0.5f, label, Style.Text);
+    m_R.Rect(r.X, r.Y, r.W, r.H, hovered ? (m_MouseDown ? Style.Field : Style.Hover) : Style.Button, Style.Rounding);
+    m_R.Text(r.X + (w - m_R.TextWidth(label)) * 0.5f, r.Y + (r.H - m_R.LineHeight()) * 0.5f, label, hovered ? Style.TextBright : Style.Text);
     m_LastRight = x + w;
     m_LastY = y;
     m_CursorY = std::max(m_CursorY, y + Style.ItemHeight + 2);
@@ -262,8 +277,8 @@ bool UIContext::Selectable(const std::string& label, bool selected) {
     if (m_CursorY + Style.ItemHeight > m_Panel.Y + m_Panel.H) return false;
     const Rect r{m_Panel.X + 2, m_CursorY, m_Panel.W - 4, Style.ItemHeight - 2};
     const bool hovered = Hovered(r);
-    if (selected) m_R.Rect(r.X, r.Y, r.W, r.H, Style.Active, Style.Rounding);
-    else if (hovered) m_R.Rect(r.X, r.Y, r.W, r.H, Style.Button, Style.Rounding);
+    if (selected) m_R.Rect(r.X, r.Y, r.W, r.H, Style.Selection, 2.0f);
+    else if (hovered) m_R.Rect(r.X, r.Y, r.W, r.H, Style.HoverFill, 2.0f);
     m_R.Text(m_CursorX, r.Y + (r.H - m_R.LineHeight()) * 0.5f, label, Style.Text);
     m_CursorY += Style.ItemHeight;
     return hovered && m_MousePressed;
@@ -273,9 +288,19 @@ bool UIContext::ButtonAt(const std::string& label, float x, float y, float w, fl
     const Rect r{x, y, w, h};
     AddHitRect(r);
     const bool hovered = Hovered(r);
-    m_R.Rect(x, y, w, h, active ? Style.Active : hovered ? Style.Hover : Style.Button, Style.Rounding + 1);
-    m_R.RectOutline(x, y, w, h, Style.Border, 1.0f, Style.Rounding + 1);
-    m_R.Text(x + (w - m_R.TextWidth(label)) * 0.5f, y + (h - m_R.LineHeight()) * 0.5f, label, Style.Text);
+    m_R.Rect(x, y, w, h, active ? Style.Active : hovered ? (m_MouseDown ? Style.Field : Style.Hover) : Style.Button, Style.Rounding);
+    m_R.Text(x + (w - m_R.TextWidth(label)) * 0.5f, y + (h - m_R.LineHeight()) * 0.5f, label,
+             active || hovered ? Style.TextBright : Style.Text);
+    return hovered && m_MousePressed;
+}
+
+bool UIContext::PrimaryButtonAt(const std::string& label, float x, float y, float w, float h, bool enabled) {
+    const Rect r{x, y, w, h};
+    AddHitRect(r);
+    const bool hovered = enabled && Hovered(r);
+    const Vec4 fill = !enabled ? Style.Button : hovered ? (m_MouseDown ? Style.Primary * Vec4(0.8f, 0.8f, 0.8f, 1.0f) : Style.PrimaryHover) : Style.Primary;
+    m_R.Rect(x, y, w, h, fill, Style.Rounding);
+    m_R.Text(x + (w - m_R.TextWidth(label)) * 0.5f, y + (h - m_R.LineHeight()) * 0.5f, label, enabled ? Style.TextBright : Style.TextDisabled);
     return hovered && m_MousePressed;
 }
 
@@ -298,8 +323,8 @@ void UIContext::Heading(const std::string& text) {
     Rect row;
     const float h = m_R.LineHeight() + 8;
     if (!RowBegin(h, row)) return;
-    m_R.Text(row.X, row.Y + 6, text, Style.Accent);
-    m_R.Rect(row.X, row.Y + h - 2, row.W, 1, Style.Button);
+    m_R.Text(row.X, row.Y + 6, text, Style.Text, 1.0f, Font::Bold);
+    m_R.Rect(row.X, row.Y + h - 2, row.W, 1, Style.Separator);
 }
 
 bool UIContext::Tabs(const std::vector<std::string>& tabs, int& current) {
@@ -311,8 +336,8 @@ bool UIContext::Tabs(const std::vector<std::string>& tabs, int& current) {
         const float w = m_R.TextWidth(tabs[i]) + 22;
         const Rect r{x, y, w, h};
         const bool hovered = Hovered(r), active = i == current;
-        m_R.Rect(r.X, r.Y, r.W, r.H, active ? Style.Active : hovered ? Style.Hover : Style.Button, Style.Rounding);
-        m_R.Text(r.X + 11, r.Y + (h - m_R.LineHeight()) * 0.5f, tabs[i], active ? Style.Text : Style.TextDim);
+        m_R.Rect(r.X, r.Y, r.W, r.H, active ? Style.Primary : hovered ? Style.Hover : Style.PanelHeader, Style.Rounding);
+        m_R.Text(r.X + 11, r.Y + (h - m_R.LineHeight()) * 0.5f, tabs[i], active || hovered ? Style.TextBright : Style.Text);
         if (hovered && m_MousePressed && !active) { current = i; changed = true; }
         x += w + 4;
     }
@@ -328,9 +353,11 @@ bool UIContext::Checkbox(const std::string& label, bool& value) {
     if (hovered) m_R.Rect(row.X - 4, row.Y, row.W + 8, row.H, Vec4(1, 1, 1, 0.04f), Style.Rounding);
     const float labelY = row.Y + (row.H - m_R.LineHeight()) * 0.5f;
     m_R.Text(row.X, labelY, label, Style.Text);
-    const float bx = row.X + row.W * Style.LabelColumn, box = row.H - 8;
-    m_R.Rect(bx, row.Y + 4, box, box, value ? Style.Accent : Style.Button, Style.Rounding);
-    if (value) m_R.Text(bx + (box - m_R.TextWidth("x")) * 0.5f, labelY - 1, "x", Vec4(0.05f, 0.05f, 0.08f, 1));
+    const float bx = row.X + row.W * Style.LabelColumn, box = std::min(row.H - 8, 16.0f);
+    const float by = row.Y + (row.H - box) * 0.5f;
+    m_R.Rect(bx, by, box, box, value ? Style.Primary : Style.Field, 3.0f);
+    if (!value) m_R.RectOutline(bx, by, box, box, hovered ? Style.Hover : Style.FieldBorder, 1.0f, 3.0f);
+    else m_R.IconImage(Icon::Check, bx + 1, by + 1, box - 2, Style.TextBright);
     m_R.Text(bx + box + 8, labelY, value ? "On" : "Off", Style.TextDim);
     if (hovered && m_MousePressed) { value = !value; return true; }
     return false;
@@ -359,10 +386,11 @@ bool UIContext::SliderFloat(const std::string& label, float& value, float min, f
         }
     }
     const float t = max > min ? Clamp((value - min) / (max - min), 0.0f, 1.0f) : 0.0f;
-    m_R.Rect(track.X, track.Y + track.H * 0.5f - 3, track.W, 6, Style.Button, 3);
-    m_R.Rect(track.X, track.Y + track.H * 0.5f - 3, track.W * t, 6, Style.Accent, 3);
-    const float knob = track.H;
-    m_R.Rect(track.X + track.W * t - knob * 0.5f, track.Y, knob, knob, m_ActiveID == id ? Style.Text : Vec4(0.85f, 0.87f, 0.9f, 1), knob * 0.5f);
+    m_R.Rect(track.X, track.Y + track.H * 0.5f - 2, track.W, 4, Style.Field, 2);
+    m_R.Rect(track.X, track.Y + track.H * 0.5f - 2, track.W * t, 4, Style.Primary, 2);
+    const float knob = std::min(track.H, 12.0f);
+    m_R.Rect(track.X + track.W * t - knob * 0.5f, track.Y + (track.H - knob) * 0.5f, knob, knob,
+             m_ActiveID == id ? Style.TextBright : Style.Text, knob * 0.5f);
     m_R.Text(track.X + track.W + 10, row.Y + (row.H - m_R.LineHeight()) * 0.5f, display, Style.TextDim);
     return changed;
 }
@@ -399,15 +427,16 @@ bool UIContext::Option(const std::string& label, int& value, const std::vector<s
     bool changed = false;
     for (const Rect* r : {&left, &right, &mid}) {
         const bool hov = Hovered(*r);
-        m_R.Rect(r->X, r->Y, r->W, r->H, hov ? Style.Hover : Style.Button, Style.Rounding);
+        m_R.Rect(r->X, r->Y, r->W, r->H, r == &mid ? Style.Field : hov ? Style.Hover : Style.Button, Style.Rounding);
+        if (r == &mid) m_R.RectOutline(r->X, r->Y, r->W, r->H, hov ? Style.Hover : Style.FieldBorder, 1.0f, Style.Rounding);
         if (hov && m_MousePressed) changed |= step(r == &left ? -1 : 1);
     }
-    m_R.Text(left.X + (h - m_R.TextWidth("<")) * 0.5f, row.Y + (h - m_R.LineHeight()) * 0.5f, "<", Style.Text);
-    m_R.Text(right.X + (h - m_R.TextWidth(">")) * 0.5f, row.Y + (h - m_R.LineHeight()) * 0.5f, ">", Style.Text);
+    m_R.IconImage(Icon::CaretLeft, left.X + (h - 12) * 0.5f, row.Y + (h - 12) * 0.5f, 12, Style.Text);
+    m_R.IconImage(Icon::CaretRight, right.X + (h - 12) * 0.5f, row.Y + (h - 12) * 0.5f, 12, Style.Text);
     const std::string& text = options[value];
     m_R.Text(mid.X + std::max(4.0f, (mid.W - m_R.TextWidth(text)) * 0.5f), row.Y + (h - m_R.LineHeight()) * 0.5f, text,
              unavailable ? Style.TextDim : Style.Text);
-    if (unavailable) m_R.Text(x0, row.Y + h + 2, reason(value), Vec4(0.95f, 0.7f, 0.35f, 1), 0.85f);
+    if (unavailable) m_R.Text(x0, row.Y + h + 2, reason(value), Style.Warning, 0.85f);
     return changed;
 }
 
@@ -435,8 +464,7 @@ void UIContext::EndScroll() {
         const float x = m_Panel.X + m_Panel.W - 9;
         const float thumbH = std::max(24.0f, view * view / content);
         const float thumbY = m_ScrollTop + (view - thumbH) * (*m_ScrollValue / maxScroll);
-        m_R.Rect(x, m_ScrollTop, 5, view, Style.Button, 2.5f);
-        m_R.Rect(x, thumbY, 5, thumbH, Style.TextDim, 2.5f);
+        m_R.Rect(x, thumbY, 6, thumbH, Style.Hover, 3.0f);
     }
     m_Scrolling = false;
     m_ScrollValue = nullptr;
@@ -459,23 +487,25 @@ void UIContext::DrawMessage() {
     float textW = m_R.TextWidth(m_MessageTitle);
     while (std::getline(in, line)) { lines.push_back(line); textW = std::max(textW, m_R.TextWidth(line)); }
 
-    const float w = std::max(320.0f, textW + 40.0f);
-    const float h = Style.ItemHeight + 16 + lines.size() * (m_R.LineHeight() + 2) + 50;
-    const float x = (m_Width - w) * 0.5f, y = (m_Height - h) * 0.5f;
+    const float header = 30.0f;
+    const float w = std::max(340.0f, textW + 48.0f);
+    const float h = header + 18 + lines.size() * (m_R.LineHeight() + 3) + 56;
+    const float x = std::floor((m_Width - w) * 0.5f), y = std::floor((m_Height - h) * 0.5f);
     m_R.Rect(0, 0, m_Width, m_Height, {0, 0, 0, 0.45f});
-    m_R.Shadow(x + 3, y + 6, w, h, 8.0f, 16.0f, Style.ShadowColor);
-    m_R.Rect(x, y, w, h, Style.Popup, 8.0f);
-    m_R.Rect(x, y, w, Style.ItemHeight + 8, Style.PanelHeader, 8.0f);
-    m_R.Rect(x, y + Style.ItemHeight, w, 8, Style.Popup);
-    m_R.RectOutline(x, y, w, h, Style.Border, 1.0f, 8.0f);
-    m_R.Text(x + 12, y + (Style.ItemHeight - m_R.LineHeight()) * 0.5f, m_MessageTitle, Style.Text);
-    float ty = y + Style.ItemHeight + 12;
-    for (const auto& l : lines) { m_R.Text(x + 20, ty, l, Style.Text); ty += m_R.LineHeight() + 2; }
+    m_R.Shadow(x + 3, y + 6, w, h, 6.0f, 18.0f, Style.ShadowColor);
+    m_R.Rect(x, y, w, h, Style.Panel, 6.0f);
+    m_R.Rect(x, y, w, header, Style.Title, 6.0f);
+    m_R.Rect(x, y + header - 6, w, 6, Style.Title);
+    m_R.RectOutline(x, y, w, h, Style.Border, 1.0f, 6.0f);
+    m_R.IconImage(Icon::Logo, x + 9, y + (header - 16) * 0.5f, 16);
+    m_R.Text(x + 32, y + (header - m_R.LineHeight()) * 0.5f, m_MessageTitle, Style.Text);
+    float ty = y + header + 16;
+    for (const auto& l : lines) { m_R.Text(x + 22, ty, l, Style.Text); ty += m_R.LineHeight() + 3; }
 
-    const Rect ok{x + w - 100, y + h - 36, 84, 26};
+    const Rect ok{x + w - 108, y + h - 42, 92, 28};
     const bool hovered = ok.Contains(m_Mouse);
-    m_R.Rect(ok.X, ok.Y, ok.W, ok.H, hovered ? Style.Hover : Style.Button, Style.Rounding + 1);
-    m_R.Text(ok.X + (ok.W - m_R.TextWidth("OK")) * 0.5f, ok.Y + (ok.H - m_R.LineHeight()) * 0.5f, "OK", Style.Text);
+    m_R.Rect(ok.X, ok.Y, ok.W, ok.H, hovered ? Style.PrimaryHover : Style.Primary, Style.Rounding);
+    m_R.Text(ok.X + (ok.W - m_R.TextWidth("OK")) * 0.5f, ok.Y + (ok.H - m_R.LineHeight()) * 0.5f, "OK", Style.TextBright);
     if ((hovered && m_MousePressed) || Input::WasKeyPressed(Key::Enter)) { m_MessageTitle.clear(); m_MessageText.clear(); }
 }
 
@@ -485,14 +515,14 @@ void UIContext::ProgressDialog(const std::string& title, const std::string& step
     const float x = (m_Width - w) * 0.5f, y = (m_Height - h) * 0.5f;
     m_R.Rect(0, 0, m_Width, m_Height, {0, 0, 0, 0.35f});
     m_R.Shadow(x + 3, y + 6, w, h, 8.0f, 16.0f, Style.ShadowColor);
-    m_R.Rect(x, y, w, h, Style.Popup, 8.0f);
-    m_R.RectOutline(x, y, w, h, Style.Border, 1.0f, 8.0f);
-    m_R.Text(x + 16, y + 14, title, Style.Text, 1.1f);
+    m_R.Rect(x, y, w, h, Style.Panel, 6.0f);
+    m_R.RectOutline(x, y, w, h, Style.Border, 1.0f, 6.0f);
+    m_R.Text(x + 16, y + 14, title, Style.Text, 1.1f, Font::Bold);
     const std::string pct = std::to_string(std::lround(fraction * 100.0f)) + "%";
     const float barX = x + 20, barY = y + 50, barW = w - 40, barH = 22;
-    m_R.Rect(barX, barY, barW, barH, Style.Button, barH * 0.5f);
-    if (fraction > 0.0f) m_R.Rect(barX, barY, std::max(barW * fraction, barH), barH, Style.Hover, barH * 0.5f);
-    m_R.Text(barX + (barW - m_R.TextWidth(pct)) * 0.5f, barY + (barH - m_R.LineHeight()) * 0.5f, pct, Style.Text);
+    m_R.Rect(barX, barY, barW, barH, Style.Field, 4.0f);
+    if (fraction > 0.0f) m_R.Rect(barX, barY, std::max(barW * fraction, 8.0f), barH, Style.Primary, 4.0f);
+    m_R.Text(barX + (barW - m_R.TextWidth(pct)) * 0.5f, barY + (barH - m_R.LineHeight()) * 0.5f, pct, Style.TextBright);
     std::string shown = step;
     while (shown.size() > 4 && m_R.TextWidth(shown) > barW) shown = "..." + shown.substr(4);
     m_R.Text(barX, barY + barH + 12, shown, Style.TextDim);
@@ -500,8 +530,8 @@ void UIContext::ProgressDialog(const std::string& title, const std::string& step
 }
 
 void UIContext::StatusBar(const std::string& text) {
-    const float h = 22.0f, y = m_Height - h;
-    m_R.Rect(0, y, m_Width, h, Style.Bar);
+    const float h = 24.0f, y = m_Height - h;
+    m_R.Rect(0, y, m_Width, h, Style.Panel);
     m_R.Rect(0, y, m_Width, 1, Style.Border);
     m_R.Text(8, y + (h - m_R.LineHeight()) * 0.5f, text, Style.TextDim);
     AddHitRect({0, y, m_Width, h});

@@ -272,7 +272,10 @@ void Application::Frame(float dt) {
     m_UI->BeginFrame(m_Window->GetWidth(), m_Window->GetHeight(), GetUIScale(), dt);
     if (m_Scene) {
         for (const auto& cmd : m_Scene->TakeHud()) {
-            if (cmd.IsText) m_UI->TextOverlay(hudRect.x + cmd.X, hudRect.y + cmd.Y, cmd.Text, cmd.Color, cmd.Scale);
+            // HUD.Text sizes are in "15-unit font" steps (the size games were
+            // written for); the UI font itself is smaller since the UE-style theme.
+            constexpr float HudTextScale = 15.0f / 13.3f;
+            if (cmd.IsText) m_UI->TextOverlay(hudRect.x + cmd.X, hudRect.y + cmd.Y, cmd.Text, cmd.Color, cmd.Scale * HudTextScale);
             else m_UIRenderer.Rect(hudRect.x + cmd.X, hudRect.y + cmd.Y, cmd.W, cmd.H, cmd.Color);
         }
     }

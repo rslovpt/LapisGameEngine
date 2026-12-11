@@ -655,8 +655,10 @@ void main() {
     float alpha;
     if (mode < 0.5) {
         float d = texture(t0, v_UV).r;
+        // Edge shifted slightly outward: small UI text reads a little heavier,
+        // like hinted text in other editors.
         float w = max(fwidth(d) * 0.75, 0.0001);
-        alpha = smoothstep(0.5 - w, 0.5 + w, d);
+        alpha = smoothstep(0.5 - w * 1.3, 0.5 + w * 0.7, d);
     } else {
         vec2 halfSize = v_Rect.zw * 0.5;
         float r = min(v_Params.x, min(halfSize.x, halfSize.y));

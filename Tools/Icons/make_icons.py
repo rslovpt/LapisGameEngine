@@ -435,6 +435,413 @@ def _(d):
     arc(d, 16, 16, 10, 30, 300, GREEN, 3)
     poly(d, [(27, 8), (27, 18), (18, 13)], GREEN)
 
+# ---- Unreal-style monochrome icons -------------------------------------------
+# Drawn in white so the UI can tint them (light gray normally, white on hover,
+# blue when active), with color only where Unreal uses it (play, add, folders).
+M = (255, 255, 255)
+SW = 2.4    # stroke width on the 32-unit grid (~1.2 px at 16 px)
+
+def mline(d, pts, w=SW): line(d, pts, M, w)
+def mrect(d, x0, y0, x1, y1, r=2, w=SW): rect(d, x0, y0, x1, y1, None, M, r, w)
+def mcircle(d, cx, cy, r, w=SW): circle(d, cx, cy, r, None, M, w)
+def mcube(d, cx, cy, s, w=SW):
+    h = s * 0.5; k = s * 0.87
+    mline(d, [(cx, cy - s), (cx + k, cy - h), (cx + k, cy + h), (cx, cy + s), (cx - k, cy + h), (cx - k, cy - h), (cx, cy - s)], w)
+    mline(d, [(cx - k, cy - h), (cx, cy), (cx + k, cy - h)], w)
+    mline(d, [(cx, cy), (cx, cy + s)], w)
+
+@icon("Floppy")
+def _(d):
+    mline(d, [(6, 5), (22, 5), (27, 10), (27, 27), (5, 27), (5, 6)])
+    mrect(d, 10, 5, 21, 11, 1)
+    mrect(d, 9, 17, 23, 27, 1)
+
+@icon("BrowseFolder")
+def _(d):
+    mline(d, [(4, 26), (4, 7), (12, 7), (15, 10), (26, 10), (26, 15)])
+    mline(d, [(4, 26), (15, 26)])
+    mcircle(d, 21, 20, 4.5)
+    mline(d, [(24.5, 23.5), (28.5, 27.5)], 2.8)
+
+@icon("SelectMode")
+def _(d):
+    mcube(d, 20, 17, 8)
+    poly(d, [(4, 4), (4, 19), (8, 15.5), (11, 22), (14, 20.5), (11, 14.5), (16, 14.5)], M)
+
+@icon("QuickAdd")
+def _(d):
+    mcube(d, 14, 17, 10)
+    circle(d, 24, 8, 6.5, (139, 194, 74))
+    line(d, [(24, 4.6), (24, 11.4)], (20, 20, 20), 2.2); line(d, [(20.6, 8), (27.4, 8)], (20, 20, 20), 2.2)
+
+@icon("PlayGreen")
+def _(d): poly(d, [(8, 4), (27, 16), (8, 28)], (139, 194, 74))
+
+@icon("StepFrame")
+def _(d):
+    poly(d, [(6, 6), (21, 16), (6, 26)], M)
+    rect(d, 22, 6, 26, 26, M)
+
+@icon("StopSquare")
+def _(d): rect(d, 7, 7, 25, 25, M, None, 2)
+
+@icon("PauseBars")
+def _(d):
+    rect(d, 8, 6, 13, 26, M, None, 1); rect(d, 19, 6, 24, 26, M, None, 1)
+
+@icon("Kebab")
+def _(d):
+    for y in (8, 16, 24): circle(d, 16, y, 2.4, M)
+
+@icon("Platforms")
+def _(d):
+    mrect(d, 3, 9, 29, 25, 7)
+    mline(d, [(10, 14), (10, 20)]); mline(d, [(7, 17), (13, 17)])
+    circle(d, 21, 15, 1.8, M); circle(d, 24, 19, 1.8, M)
+
+@icon("Gear")
+def _(d):
+    import math as _m
+    pts = []
+    for i in range(16):
+        a = i * _m.pi / 8
+        r = 13 if i % 2 == 0 else 10
+        pts.append((16 + _m.cos(a) * r, 16 + _m.sin(a) * r))
+    poly(d, pts, None, M, SW)
+    mcircle(d, 16, 16, 4.5)
+
+@icon("Cursor")
+def _(d): poly(d, [(9, 4), (9, 25), (14, 20.5), (18, 28.5), (21.5, 27), (17.5, 19), (24, 19)], M)
+
+@icon("MoveArrows")
+def _(d):
+    for (x, y) in [(16, 3), (16, 29), (3, 16), (29, 16)]: arrow(d, 16, 16, x, y, M, 2.4, 6)
+
+@icon("RotateArc")
+def _(d):
+    arc(d, 16, 16, 11, 160, 470, M, 2.6)
+    poly(d, [(3, 13), (11, 13), (6.5, 20)], M)
+
+@icon("ScaleBox")
+def _(d):
+    mrect(d, 4, 4, 28, 28, 2)
+    rect(d, 4, 17, 15, 28, M, None, 1)
+    arrow(d, 17, 15, 26, 6, M, 2.4, 6)
+
+@icon("Globe")
+def _(d):
+    mcircle(d, 16, 16, 12)
+    d.ellipse(p(11, 4, 21, 28), outline=M, width=W(SW))
+    mline(d, [(4.5, 12), (27.5, 12)]); mline(d, [(4.5, 20), (27.5, 20)])
+
+@icon("SurfaceSnap")
+def _(d):
+    mline(d, [(4, 26), (28, 26)])
+    arc(d, 16, 16, 8, 180, 360, M, 2.4)
+    arrow(d, 16, 6, 16, 21, M, 2.4, 5)
+
+@icon("GridSnap")
+def _(d):
+    for v in (5, 12, 19, 26):
+        mline(d, [(v, 4), (v, 28)], 1.8); mline(d, [(4, v), (28, v)], 1.8)
+
+@icon("AngleSnap")
+def _(d):
+    mline(d, [(5, 27), (27, 27)]); mline(d, [(5, 27), (21, 7)])
+    arc(d, 5, 27, 12, 308, 360, M, 2.2)
+
+@icon("ScaleSnap")
+def _(d):
+    mrect(d, 4, 12, 20, 28, 1.5)
+    arrow(d, 13, 19, 27, 5, M, 2.4, 6)
+
+@icon("ViewCamera")
+def _(d):
+    mrect(d, 3, 9, 21, 24, 2)
+    poly(d, [(21, 13), (29, 8.5), (29, 24.5), (21, 20)], M)
+
+@icon("LitSphere")
+def _(d):
+    circle(d, 16, 16, 12, (90, 90, 90)); circle(d, 13.5, 13.5, 8.5, (190, 190, 190)); circle(d, 11.5, 11.5, 3.5, M)
+
+@icon("Visible")
+def _(d):
+    # Two lid arcs through the eye corners (3,16) and (29,16), pupil in the middle.
+    arc(d, 16, 22.56, 14.56, 206.8, 333.2, M, SW)
+    arc(d, 16, 9.44, 14.56, 26.8, 153.2, M, SW)
+    circle(d, 16, 16, 4.6, M)
+
+@icon("Hamburger")
+def _(d):
+    for y in (8, 16, 24): mline(d, [(5, y), (27, y)], 2.6)
+
+@icon("Layout")
+def _(d):
+    mrect(d, 4, 4, 28, 28, 2)
+    mline(d, [(16, 4), (16, 28)]); mline(d, [(4, 16), (28, 16)])
+
+@icon("Speed")
+def _(d):
+    arc(d, 16, 19, 12, 180, 360, M, 2.4)
+    arrow(d, 16, 19, 23, 11, M, 2.4, 5)
+    circle(d, 16, 19, 2.4, M)
+
+@icon("Filter")
+def _(d): poly(d, [(4, 6), (28, 6), (18.5, 17), (18.5, 27), (13.5, 24), (13.5, 17)], None, M, SW)
+
+@icon("Magnifier")
+def _(d):
+    mcircle(d, 13, 13, 8)
+    mline(d, [(19, 19), (27, 27)], 3.0)
+
+@icon("AddFolder")
+def _(d):
+    mline(d, [(4, 26), (4, 7), (12, 7), (15, 10), (27, 10), (27, 26), (4, 26)])
+    mline(d, [(15.5, 14), (15.5, 23)]); mline(d, [(11, 18.5), (20, 18.5)])
+
+@icon("Star")
+def _(d):
+    import math as _m
+    pts = []
+    for i in range(10):
+        a = -_m.pi / 2 + i * _m.pi / 5
+        r = 13 if i % 2 == 0 else 5.5
+        pts.append((16 + _m.cos(a) * r, 17 + _m.sin(a) * r))
+    poly(d, pts, M)
+
+@icon("Pin")
+def _(d):
+    poly(d, [(11, 4), (21, 4), (19, 13), (23, 18), (9, 18), (13, 13)], M)
+    mline(d, [(16, 18), (16, 29)])
+
+@icon("Unlock")
+def _(d):
+    rect(d, 6, 15, 26, 29, M, None, 2)
+    arc(d, 12, 11, 6, 180, 360, M, 2.6)
+    mline(d, [(18, 11), (18, 15)], 2.6)
+
+@icon("Reset")
+def _(d):
+    arc(d, 17, 17, 9, 200, 470, M, 2.4)
+    poly(d, [(3, 13), (12, 12), (8, 20)], M)
+
+@icon("Cube")
+def _(d): mcube(d, 16, 16, 12)
+
+@icon("BulbMono")
+def _(d):
+    mcircle(d, 16, 12, 8)
+    mline(d, [(12, 19), (13, 24), (19, 24), (20, 19)])
+    mline(d, [(13, 28), (19, 28)])
+
+@icon("SunMono")
+def _(d):
+    import math as _m
+    mcircle(d, 16, 16, 6)
+    for i in range(8):
+        a = i * _m.pi / 4
+        mline(d, [(16 + _m.cos(a) * 10, 16 + _m.sin(a) * 10), (16 + _m.cos(a) * 14, 16 + _m.sin(a) * 14)])
+
+@icon("CameraMono")
+def _(d):
+    mrect(d, 4, 11, 22, 25, 2)
+    poly(d, [(22, 15), (29, 11), (29, 25), (22, 21)], None, M, SW)
+    mcircle(d, 9, 7, 3.2); mcircle(d, 17, 7, 3.2)
+
+@icon("FolderColor")
+def _(d):
+    poly(d, [(3, 7), (12, 7), (15, 10), (29, 10), (29, 27), (3, 27)], (182, 143, 85))
+    poly(d, [(3, 13), (29, 13), (29, 27), (3, 27)], (205, 166, 104))
+
+@icon("Level")
+def _(d):
+    poly(d, [(3, 27), (12, 11), (17, 19), (21, 14), (29, 27)], (240, 150, 40))
+
+@icon("ScriptMono")
+def _(d):
+    mline(d, [(7, 4), (20, 4), (26, 10), (26, 28), (7, 28), (7, 4)])
+    mline(d, [(20, 4), (20, 10), (26, 10)])
+    mline(d, [(11, 16), (22, 16)], 2); mline(d, [(11, 21), (19, 21)], 2)
+
+@icon("EmptyActor")
+def _(d):
+    mcircle(d, 16, 16, 11)
+    circle(d, 16, 16, 3, M)
+
+@icon("TriggerBox")
+def _(d):
+    for x0, y0, x1, y1 in [(4, 4, 11, 4), (21, 4, 28, 4), (4, 28, 11, 28), (21, 28, 28, 28), (4, 4, 4, 11), (4, 21, 4, 28), (28, 4, 28, 11), (28, 21, 28, 28)]:
+        mline(d, [(x0, y0), (x1, y1)])
+    mline(d, [(14, 4), (18, 4)]); mline(d, [(14, 28), (18, 28)]); mline(d, [(4, 14), (4, 18)]); mline(d, [(28, 14), (28, 18)])
+
+@icon("PhysicsBall")
+def _(d):
+    mcircle(d, 16, 16, 12)
+    arc(d, 16, 16, 7, 200, 280, M, 2.2)
+
+@icon("SphereMono")
+def _(d):
+    mcircle(d, 16, 16, 12)
+    d.ellipse(p(4, 12, 28, 20), outline=M, width=W(1.8))
+
+@icon("PlaneMono")
+def _(d): poly(d, [(3, 22), (13, 10), (29, 10), (19, 22)], None, M, SW)
+
+@icon("SpawnMono")
+def _(d):
+    mline(d, [(9, 4), (9, 28)], 2.6)
+    poly(d, [(10, 5), (25, 9.5), (10, 14)], M)
+    d.ellipse(p(4, 25, 20, 31), outline=M, width=W(2.0))
+
+@icon("MeshMono")
+def _(d):
+    poly(d, [(16, 3), (28, 10), (28, 23), (16, 29), (4, 23), (4, 10)], None, M, SW)
+    mline(d, [(4, 10), (16, 16), (28, 10)], 2.0); mline(d, [(16, 16), (16, 29)], 2.0)
+    mline(d, [(10, 6.5), (22, 25.5)], 1.6)
+
+@icon("ContentDrawer")
+def _(d):
+    mline(d, [(3, 25), (3, 6), (11, 6), (14, 9), (25, 9), (25, 13)])
+    mline(d, [(3, 25), (8, 14), (29, 14), (24, 25), (3, 25)])
+
+@icon("OutputLog")
+def _(d):
+    mrect(d, 5, 4, 27, 28, 2)
+    mline(d, [(10, 11), (22, 11)], 2); mline(d, [(10, 16), (22, 16)], 2); mline(d, [(10, 21), (17, 21)], 2)
+
+@icon("Console")
+def _(d):
+    mrect(d, 3, 6, 29, 26, 2)
+    mline(d, [(8, 12), (13, 16), (8, 20)], 2.4); mline(d, [(15, 21), (23, 21)], 2.4)
+
+@icon("DetailsPencil")
+def _(d):
+    poly(d, [(21, 4), (28, 11), (12, 27), (4, 28), (5, 20)], None, M, SW)
+    mline(d, [(18, 7), (25, 14)], 2.0)
+
+@icon("OutlinerList")
+def _(d):
+    for y in (8, 16, 24):
+        rect(d, 4, y - 2, 8, y + 2, M, None, 1)
+        mline(d, [(12, y), (28, y)])
+
+@icon("PlaceActors")
+def _(d):
+    mcube(d, 13, 18, 9.5)
+    mline(d, [(25, 3), (25, 13)], 2.6); mline(d, [(20, 8), (30, 8)], 2.6)
+
+@icon("Tiles")
+def _(d):
+    for x in (4, 18):
+        for y in (4, 18): rect(d, x, y, x + 10, y + 10, M, None, 1.5)
+
+@icon("CaretDown")
+def _(d): poly(d, [(7, 11), (25, 11), (16, 22)], M)
+
+@icon("CaretRight")
+def _(d): poly(d, [(11, 7), (22, 16), (11, 25)], M)
+
+@icon("CaretLeft")
+def _(d): poly(d, [(21, 7), (10, 16), (21, 25)], M)
+
+@icon("CaretUp")
+def _(d): poly(d, [(7, 21), (25, 21), (16, 10)], M)
+
+@icon("Clock")
+def _(d):
+    mcircle(d, 16, 16, 12)
+    mline(d, [(16, 9), (16, 16), (21, 19)])
+
+@icon("Shapes")
+def _(d):
+    mcircle(d, 11, 11, 7)
+    mrect(d, 15, 15, 28, 28, 1)
+
+@icon("Flag")
+def _(d):
+    mline(d, [(9, 4), (9, 28)], 2.6)
+    poly(d, [(10, 5), (25, 9.5), (10, 14)], None, M, SW)
+
+@icon("SaveAll")
+def _(d):
+    mline(d, [(9, 3), (23, 3), (28, 8), (28, 22)])
+    mline(d, [(4, 9), (18, 9), (23, 14), (23, 29), (4, 29), (4, 9)])
+    mrect(d, 8, 21, 19, 29, 1, 2.0)
+
+@icon("ImportArrow")
+def _(d):
+    mline(d, [(4, 20), (4, 28), (28, 28), (28, 20)])
+    arrow(d, 16, 3, 16, 22, M, 2.4, 6)
+
+@icon("PlusMono")
+def _(d):
+    mline(d, [(16, 5), (16, 27)], 3); mline(d, [(5, 16), (27, 16)], 3)
+
+@icon("AddGreen")
+def _(d):
+    line(d, [(16, 5), (16, 27)], (139, 194, 74), 3.6); line(d, [(5, 16), (27, 16)], (139, 194, 74), 3.6)
+
+@icon("CloseMono")
+def _(d):
+    mline(d, [(8, 8), (24, 24)], 2.6); mline(d, [(24, 8), (8, 24)], 2.6)
+
+@icon("UndoMono")
+def _(d):
+    arc(d, 18, 18, 9, 180, 450, M, 2.4)
+    poly(d, [(3, 18), (14, 18), (9, 11)], M)
+
+@icon("RedoMono")
+def _(d):
+    arc(d, 14, 18, 9, 90, 360, M, 2.4)
+    poly(d, [(29, 18), (18, 18), (23, 11)], M)
+
+@icon("DuplicateMono")
+def _(d):
+    mrect(d, 4, 10, 20, 28, 2)
+    mline(d, [(11, 4), (28, 4), (28, 21)])
+
+@icon("TrashMono")
+def _(d):
+    mline(d, [(5, 8), (27, 8)])
+    mline(d, [(12, 8), (13, 4), (19, 4), (20, 8)], 2)
+    mline(d, [(8, 8), (9.5, 28), (22.5, 28), (24, 8)])
+
+@icon("ExportBox")
+def _(d):
+    mline(d, [(4, 14), (4, 28), (28, 28), (28, 14)])
+    arrow(d, 16, 22, 16, 3, M, 2.4, 6)
+
+@icon("GroupMono")
+def _(d):
+    mrect(d, 3, 3, 29, 29, 3, 1.8)
+    mrect(d, 8, 8, 16, 16, 1, 2.0)
+    mrect(d, 16, 16, 24, 24, 1, 2.0)
+
+@icon("FocusMono")
+def _(d):
+    for (x0, y0, dx, dy) in [(4, 4, 1, 1), (28, 4, -1, 1), (4, 28, 1, -1), (28, 28, -1, -1)]:
+        mline(d, [(x0, y0 + dy * 7), (x0, y0), (x0 + dx * 7, y0)])
+    mcircle(d, 16, 16, 4)
+
+@icon("StatsMono")
+def _(d):
+    rect(d, 5, 18, 10, 28, M, None, 1); rect(d, 13.5, 10, 18.5, 28, M, None, 1); rect(d, 22, 4, 27, 28, M, None, 1)
+
+@icon("InfoMono")
+def _(d):
+    mcircle(d, 16, 16, 12)
+    circle(d, 16, 10, 1.9, M); mline(d, [(16, 15), (16, 23)], 2.8)
+
+@icon("PythonMono")
+def _(d):
+    mline(d, [(7, 4), (20, 4), (26, 10), (26, 28), (7, 28), (7, 4)])
+    mline(d, [(11, 14), (15, 18), (11, 22)], 2); mline(d, [(17, 22), (22, 22)], 2)
+
+@icon("WorldMono")
+def _(d):
+    mline(d, [(3, 24), (11, 13), (16, 19), (21, 12), (29, 24), (3, 24)])
+    mcircle(d, 23, 7, 2.6)
+
 # ---- build --------------------------------------------------------------------
 def main():
     rows = (len(ICONS) + COLS - 1) // COLS
