@@ -51,10 +51,17 @@ struct TransformComponent {
 
 struct MeshRendererComponent {
     Ref<Mesh>     MeshAsset;
-    Ref<Material> MaterialAsset;
-    std::string   MeshName;     // asset key used for serialization ("Cube", "Models/rock.obj")
-    Vec4          Tint{1.0f};   // per-object color multiplier (lets objects share a material and batch)
+    Ref<Material> MaterialAsset;           // the object's material (overrides a model's own materials)
+    std::string   MeshName;                // asset key used for serialization ("Cube", "Models/rock.obj")
+    Vec4          Tint{1.0f};              // per-object color multiplier (lets objects share a material and batch)
     bool          Visible = true;
+    bool          UseMeshMaterials = true; // imported models (glTF) draw with the materials they came with
+
+    // The material the renderer gets: null = the mesh's own materials.
+    const Ref<Material>& RenderMaterial() const {
+        static const Ref<Material> none;
+        return UseMeshMaterials && MeshAsset && MeshAsset->HasMaterials() ? none : MaterialAsset;
+    }
 };
 
 struct CameraComponent {

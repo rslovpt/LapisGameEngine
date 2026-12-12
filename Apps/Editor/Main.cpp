@@ -12,6 +12,7 @@
 #include <functional>
 #include <optional>
 
+#include "Lapis/Assets/GltfLoader.h"
 #include "Lapis/Runtime/EntryPoint.h"
 #include "Lapis/Scripting/Python/PythonScripting.h"
 
@@ -106,6 +107,7 @@ EditorApp::EditorApp(const ApplicationSpec& spec, EditorSettings settings, std::
     : Application(spec), m_Settings(std::move(settings)), m_StartProject(std::move(projectDir)) {}
 
 bool EditorApp::OnInit() {
+    Mesh::SetRetainGeometry(true);   // exact (per-triangle) picking in the viewport
     // Output panel: keep the last 2000 log lines (logs can come from worker threads).
     m_LogListener = Log::AddListener([this](LogLevel level, const std::string& msg) {
         std::lock_guard<std::mutex> lock(m_LogMutex);
@@ -436,12 +438,21 @@ void EditorApp::PickAtMouse() {
     EntityID best;
     float bestT = 1e30f;
     scene.GetRegistry().Each<MeshRendererComponent, TransformComponent>([&](EntityID id, MeshRendererComponent& mr, TransformComponent& t) {
-        if (!mr.MeshAsset) return;
+        if (!mr.MeshAsset || !mr.Visible) return;
         float hit = 0;
-        if (RayIntersectsAABB(ray, mr.MeshAsset->GetBounds().Transformed(t.World), hit) && hit < bestT) { bestT = hit; best = id; }
+        if (!RayIntersectsAABB(ray, mr.MeshAsset->GetBounds().Transformed(t.World), hit) || hit >= bestT) return;
+        // Exact: the ray against the triangles, in the object's space (an
+        // affine transform keeps the ray parameter = world distance).
+        if (mr.MeshAsset->HasGeometry()) {
+            const Mat4 inv = Inverse(t.World);
+            if (!mr.MeshAsset->Raycast(inv.TransformPoint(ray.Origin), inv.TransformDirection(ray.Direction), hit)) return;
+        }
+        if (hit < bestT) { bestT = hit; best = id; }
     });
     scene.GetRegistry().Each<TransformComponent>([&](EntityID id, TransformComponent& t) {
         if (!scene.GetRegistry().Has<LightComponent>(id) && !scene.GetRegistry().Has<CameraComponent>(id)) return;
+        // Skip the icon the view sits in (the editor camera starts at the level's camera).
+        if (Distance(ray.Origin, t.WorldPosition()) < 0.5f) return;
         float hit = 0;
         if (RayIntersectsSphere(ray, Sphere{t.WorldPosition(), 0.4f}, hit) && hit < bestT) { bestT = hit; best = id; }
     });
@@ -780,15 +791,23 @@ void EditorApp::ImportModel() {
     const fs::path dst = dstDir / src.filename();
     if (fs::absolute(src, ec) != fs::absolute(dst, ec)) fs::copy_file(src, dst, fs::copy_options::overwrite_existing, ec);
     if (ec) { GetUI().OpenMessage("Import", "Could not copy the model:\n" + ec.message()); return; }
-    // .gltf files reference .bin / textures next to them.
-    if (src.extension() == ".gltf")
-        for (auto& entry : fs::directory_iterator(src.parent_path(), ec))
-            if (entry.path() != src && (entry.path().extension() == ".bin" || entry.path().extension() == ".png" || entry.path().extension() == ".jpg"))
-                fs::copy_file(entry.path(), dstDir / entry.path().filename(), fs::copy_options::overwrite_existing, ec);
+    // A .gltf references buffers and textures by relative path: copy each,
+    // keeping sub-folders (textures/albedo.png stays next to the model).
+    int missing = 0;
+    if (src.extension() == ".gltf") {
+        for (const std::string& rel : GltfLoader::ExternalFiles(src.string())) {
+            const fs::path from = (src.parent_path() / rel).lexically_normal(), to = (dstDir / rel).lexically_normal();
+            std::error_code fe;
+            fs::create_directories(to.parent_path(), fe);
+            if (fs::absolute(from, fe) != fs::absolute(to, fe)) fs::copy_file(from, to, fs::copy_options::overwrite_existing, fe);
+            if (fe) ++missing;
+        }
+    }
     const std::string rel = "Models/" + dst.filename().string();
     GetScene()->GetAssets().Evict(rel);   // re-importing a file with the same name must reload it
     Entity e = SpawnPrimitive(rel, false, dst.stem().string());
     if (e && !e.Get<MeshRendererComponent>().MeshAsset) m_Status = "Imported " + rel + " (could not load it - see Output)";
+    else if (missing) m_Status = "Imported " + rel + " (" + std::to_string(missing) + " referenced file(s) missing - see Output)";
     else m_Status = "Imported " + rel;
 }
 

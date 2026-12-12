@@ -72,6 +72,9 @@ struct GraphicsSettings {
     // ---- Post processing ----
     int   Tonemapper = 0;            // ACES, Neutral, Reinhard, Filmic, None
     float Exposure = 1.0f;
+    bool  AutoExposure = true;       // eye adaptation: brightness follows the scene (dark rooms, bright skies)
+    float AutoExposureSpeed = 1.5f;  // how fast the eye adapts (per second)
+    float ExposureCompensation = 0.0f;   // EV (stops) added to the automatic exposure
     float Contrast = 1.0f;
     float Saturation = 1.0f;
     float Temperature = 0.0f;

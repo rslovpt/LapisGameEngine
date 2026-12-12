@@ -23,23 +23,32 @@ public:
     // Absolute paths are returned unchanged; others are joined to the root.
     std::string Resolve(const std::string& path) const;
 
+    // Meshes: built-ins, .obj, .glb / .gltf. glTF models come with their
+    // materials and textures (Mesh::GetMaterials).
     Ref<Mesh>      GetMesh(const std::string& name);
-    Ref<Texture2D> GetTexture(const std::string& name);
+    // Textures: built-ins or image files (PNG, JPEG, TGA, BMP). Data maps
+    // (normal, metallic-roughness, occlusion) are not sRGB: pass srgb = false.
+    Ref<Texture2D> GetTexture(const std::string& name, bool srgb = true);
     std::optional<std::string> ReadText(const std::string& path) const;
 
-    // Shared material for these properties (albedo white; per-object color
-    // goes into MeshRendererComponent::Tint). Objects that share a material
-    // and mesh are drawn together in one instanced draw call.
+    // Shared material with exactly these settings (albedo white; per-object
+    // color goes into MeshRendererComponent::Tint). Objects that share a
+    // material and mesh are drawn together in one instanced draw call.
+    Ref<Material> GetSharedMaterial(const Material& settings);
     Ref<Material> GetSharedMaterial(const std::string& texture, float roughness, float metallic, const Vec3& emissive,
                                     const Vec2& tiling, bool unlit, bool castShadows, float alpha = 1.0f);
 
     void Clear() { m_Meshes.clear(); m_Textures.clear(); m_Materials.clear(); }
-    // Forgets a cached mesh / texture so the next Get reloads it (file changed on disk).
-    void Evict(const std::string& name) { m_Meshes.erase(name); m_Textures.erase(name); }
+    // Forgets a cached mesh / texture (and a model's embedded textures) so the
+    // next Get reloads it (file changed on disk).
+    void Evict(const std::string& name);
     size_t MeshCount() const { return m_Meshes.size(); }
     size_t TextureCount() const { return m_Textures.size(); }
 
 private:
+    Ref<Mesh> LoadGltf(const std::string& name);
+    static std::string TextureKey(const std::string& name, const TextureSpec& spec);
+
     std::string m_Root;
     std::unordered_map<std::string, Ref<Mesh>> m_Meshes;
     std::unordered_map<std::string, Ref<Texture2D>> m_Textures;

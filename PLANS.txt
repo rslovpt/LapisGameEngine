@@ -137,7 +137,8 @@ PHASE 7 - Assets
 [x] OBJ model loader
 [x] TGA + BMP image loaders
 [x] Asset manager with caching by path
-[ ] PNG/JPG support
+[x] PNG/JPG support (own decoders: PNG all formats + Adam7, JPEG baseline +
+    progressive, bit-exact with libjpeg-turbo; fuzzed under ASan/UBSan)
 [ ] glTF 2.0 loader (skinned meshes)
 [ ] Asset hot-reloading
 
@@ -338,6 +339,9 @@ PHASE 11 - Lapis Editor (Unreal-style)
     applies textures), Output Log (filters, search, monospace), bottom bar
     (Content Drawer, Output Log, console command, save state), toast
     notifications, unsaved-changes tracking, Q/W/E/R tool keys
+[x] Exact (per-triangle) viewport picking; Details shows a model's material
+    slots ("Model Materials") or the object's own material with Blend Mode,
+    Opacity, Normal Map, Two Sided
 [ ] Editor next: drag assets from the Content Browser into the viewport,
     multi-select (Ctrl/Shift click, box select), copy/paste, real thumbnails
     for meshes/textures, World Settings tab, docking tabs by drag and drop
@@ -360,12 +364,16 @@ apps together.
 ------------------------------------------------------------------------------
 PHASE 11c - Visual quality (Unreal-like)
 ------------------------------------------------------------------------------
-[ ] Physically based shading: GGX / Smith / Schlick (metallic-roughness)
-[ ] Image-based lighting from the sky (diffuse irradiance + specular)
-[ ] Cascaded shadow maps (sharp near, wide far), contact shadows
-[ ] Physical sky / atmosphere, sun disk, height fog with sun scattering
-[ ] Normal maps, roughness/metallic/AO maps, emissive
-[ ] Auto exposure (eye adaptation), better default color grading
+[x] Physically based shading: GGX / Smith / Schlick (metallic-roughness)
+[x] Image-based lighting from the sky (diffuse irradiance + specular)
+[x] Cascaded shadow maps (sharp near, wide far)
+[ ] Contact shadows
+[x] Physical sky / atmosphere, sun disk, height fog with sun scattering
+[x] Normal maps (tangent frame from derivatives, no vertex tangents needed),
+    metallic-roughness / AO / emissive maps, alpha modes (Opaque / Masked with
+    cut-out shadows / Translucent, sorted), two-sided materials
+[x] Auto exposure (eye adaptation: GPU metering, center weighted, smooth)
+[ ] Better default color grading (LUTs)
 [ ] Screen-space reflections
 
 ------------------------------------------------------------------------------
@@ -374,7 +382,9 @@ PHASE 11d - Asset pipeline + Blender
 [x] glTF 2.0 importer (.glb / .gltf / data URIs: meshes, hierarchy, material
     base colors baked into vertex colors; hardened against malformed files)
 [x] OBJ: .mtl diffuse colors + vertex colors, 4x faster parser
-[ ] glTF textures (baseColorTexture) + per-primitive materials
+[x] glTF textures (base color, metallic-roughness, normal, occlusion,
+    emissive; embedded or external, decoded in parallel) + per-part materials
+    (slots merge materials that differ only in color: few draw calls)
 [ ] Asset pack made in Blender (via the Blender MCP): low-poly + detailed
     houses, trees, rocks, fences, crates, barrels, lamps, grass clumps;
     exported as .glb and used in stress tests and example scenes

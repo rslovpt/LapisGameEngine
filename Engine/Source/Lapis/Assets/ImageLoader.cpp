@@ -1,5 +1,7 @@
 #include "Lapis/Assets/ImageLoader.h"
 
+#include <cctype>
+
 #include "Lapis/Core/FileSystem.h"
 #include "Lapis/Core/Log.h"
 
@@ -12,15 +14,37 @@ namespace {
     void WriteU32(std::vector<u8>& o, u32 v) { for (int i = 0; i < 4; ++i) o.push_back(u8(v >> (8 * i))); }
 }
 
+std::optional<Image> Decode(const u8* data, size_t size, std::string* error) {
+    if (!data || size < 4) { if (error) *error = "file is too small to be an image"; return std::nullopt; }
+    if (data[0] == 0x89 && data[1] == 'P' && data[2] == 'N' && data[3] == 'G') return LoadPNG(data, size, error);
+    if (data[0] == 0xFF && data[1] == 0xD8) return LoadJPEG(data, size, error);
+    if (data[0] == 'B' && data[1] == 'M') {
+        auto img = LoadBMP(std::vector<u8>(data, data + size));
+        if (!img && error) *error = "unsupported or corrupt BMP (24/32-bit uncompressed only)";
+        return img;
+    }
+    if (error) *error = "unknown image format";
+    return std::nullopt;
+}
+
+bool IsImageExtension(const std::string& ext) {
+    return ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".tga" || ext == ".bmp";
+}
+
 std::optional<Image> Load(const std::string& path) {
     auto bytes = FileSystem::ReadBinary(path);
     if (!bytes) { LAPIS_ERROR("Image: cannot read '{}'", path); return std::nullopt; }
-    const std::string ext = FileSystem::ExtensionOf(path);
+    std::string ext = FileSystem::ExtensionOf(path);
+    for (char& c : ext) c = (char)std::tolower((unsigned char)c);
     std::optional<Image> img;
-    if (ext == ".tga") img = LoadTGA(*bytes);
-    else if (ext == ".bmp") img = LoadBMP(*bytes);
-    else { LAPIS_ERROR("Image: unsupported format '{}' ({})", ext, path); return std::nullopt; }
-    if (!img) LAPIS_ERROR("Image: failed to decode '{}'", path);
+    std::string error;
+    if (ext == ".tga") {
+        img = LoadTGA(*bytes);
+        if (!img) error = "unsupported or corrupt TGA (24/32-bit or gray, raw or RLE)";
+    } else {
+        img = Decode(bytes->data(), bytes->size(), &error);   // by contents: a .jpg that is really a PNG still loads
+    }
+    if (!img) LAPIS_ERROR("Image: cannot decode '{}': {}", path, error);
     return img;
 }
 

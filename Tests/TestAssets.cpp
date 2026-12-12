@@ -1,10 +1,13 @@
 #include "TestFramework.h"
 
+#include <cmath>
 #include <cstring>
+#include <filesystem>
 
 #include "Lapis/Assets/GltfLoader.h"
 #include "Lapis/Assets/ImageLoader.h"
 #include "Lapis/Assets/ObjLoader.h"
+#include "Lapis/Core/FileSystem.h"
 #include "Lapis/Renderer/Mesh.h"
 
 using namespace Lapis;
@@ -253,4 +256,71 @@ LAPIS_TEST(Assets, GltfRejectsMalformedFiles) {
     // External buffers may not escape to absolute paths or other schemes.
     CHECK(bad(R"("buffers":[{"byteLength":44}])", R"("buffers":[{"byteLength":44,"uri":"/etc/passwd"}])"));
     CHECK(bad(R"("buffers":[{"byteLength":44}])", R"("buffers":[{"byteLength":44,"uri":"http://example.com/a.bin"}])"));
+}
+
+// Materials: slots merge materials that differ only in base color (baked into
+// vertex colors); textures, samplers, alpha modes and extensions come through.
+LAPIS_TEST(Assets, GltfMaterialSlotsAndTextures) {
+    std::vector<unsigned char> bin(68, 0);
+    const float pos[9] = {0, 0, 0, 1, 0, 0, 0, 1, 0};
+    const unsigned short idx[3] = {0, 1, 2};
+    const float uv[6] = {0, 0, 1, 0, 0, 0.25f};
+    std::memcpy(bin.data(), pos, sizeof(pos));
+    std::memcpy(bin.data() + 36, idx, sizeof(idx));
+    std::memcpy(bin.data() + 44, uv, sizeof(uv));
+    const std::string prim = R"({"attributes":{"POSITION":0,"TEXCOORD_0":2},"indices":1,"material":)";
+    const std::string json =
+        R"({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],)"
+        R"("meshes":[{"primitives":[)" + prim + "0}," + prim + "1}," + prim + "2}," + prim + "3}]}],"
+        R"("materials":[)"
+        R"({"name":"RedBrick","pbrMetallicRoughness":{"baseColorFactor":[1,0,0,1],"baseColorTexture":{"index":0},"roughnessFactor":0.3,"metallicFactor":0}},)"
+        R"({"name":"Blue","pbrMetallicRoughness":{"baseColorFactor":[0,0,1,1],"roughnessFactor":0.3,"metallicFactor":0}},)"
+        R"({"name":"GreenBrick","pbrMetallicRoughness":{"baseColorFactor":[0,1,0,1],"baseColorTexture":{"index":0},"roughnessFactor":0.3,"metallicFactor":0}},)"
+        R"({"name":"Leaf","pbrMetallicRoughness":{"baseColorTexture":{"index":0}},"alphaMode":"MASK","alphaCutoff":0.4,"doubleSided":true,)"
+        R"("normalTexture":{"index":0,"scale":0.5},"emissiveFactor":[1,0.5,0],"extensions":{"KHR_materials_emissive_strength":{"emissiveStrength":2}}}],)"
+        R"("textures":[{"source":0,"sampler":0}],"samplers":[{"magFilter":9728,"wrapS":33071}],)"
+        R"("images":[{"uri":"data:image/png;base64,TGFwaXM="}],)"
+        R"("buffers":[{"byteLength":68}],)"
+        R"("bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":36},{"buffer":0,"byteOffset":36,"byteLength":6},{"buffer":0,"byteOffset":44,"byteLength":24}],)"
+        R"("accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"},{"bufferView":1,"componentType":5123,"count":3,"type":"SCALAR"},)"
+        R"({"bufferView":2,"componentType":5126,"count":3,"type":"VEC2"}]})";
+    GltfLoader::Info info;
+    auto model = GltfLoader::ParseModel(MakeGlb(json, bin), "", &info);
+    REQUIRE(model.has_value());
+    CHECK(info.Materials == 4 && info.Primitives == 4 && info.Images == 1);
+    REQUIRE(model->Materials.size() == 3);   // RedBrick + GreenBrick share a slot
+    CHECK(model->Materials[0].Name == "RedBrick" && model->Materials[1].Name == "Blue" && model->Materials[2].Name == "Leaf");
+    REQUIRE(model->Mesh.SubMeshes.size() == 3);
+    CHECK(model->Mesh.SubMeshes[0].IndexCount == 6 && model->Mesh.SubMeshes[0].MaterialSlot == 0);
+    CHECK(model->Mesh.SubMeshes[1].FirstIndex == 6 && model->Mesh.SubMeshes[1].IndexCount == 3);
+    CHECK(model->Mesh.Vertices[0].Color == PackColor({1, 0, 0, 1}));
+    CHECK(model->Mesh.Vertices[3].Color == PackColor({0, 0, 1, 1}));
+    CHECK(model->Mesh.Vertices[6].Color == PackColor({0, 1, 0, 1}));
+    // glTF UVs start at the image's top: v is flipped for bottom-up images.
+    CHECK(NearlyEqual(model->Mesh.Vertices[1].UV, Vec2(1, 1)) && NearlyEqual(model->Mesh.Vertices[2].UV, Vec2(0, 0.75f)));
+    const GltfLoader::MaterialInfo& leaf = model->Materials[2];
+    CHECK(leaf.Alpha == AlphaMode::Masked && std::abs(leaf.AlphaCutoff - 0.4f) < 1e-6f && leaf.DoubleSided);
+    CHECK(leaf.BaseColor.Image == 0 && leaf.BaseColor.Filter == TextureFilter::Nearest && leaf.BaseColor.Wrap == TextureWrap::Clamp);
+    CHECK(leaf.Normal.Valid() && std::abs(leaf.NormalScale - 0.5f) < 1e-6f);
+    CHECK(NearlyEqual(leaf.Emissive, Vec3(2.0f, 1.0f, 0.0f)));
+    CHECK(model->Materials[1].Roughness == 0.3f && !model->Materials[1].BaseColor.Valid());
+    CHECK(std::string(model->Images[0].Data.begin(), model->Images[0].Data.end()) == "Lapis");
+}
+
+LAPIS_TEST(Assets, GltfRejectsCompressionAndListsExternalFiles) {
+    const std::string json = Replace(kTriangleJson, R"({"asset":{"version":"2.0"},)",
+                                     R"({"asset":{"version":"2.0"},"extensionsRequired":["KHR_draco_mesh_compression"],)");
+    GltfLoader::Info info;
+    CHECK(!GltfLoader::Parse(MakeGlb(json, TriangleBin()), "", &info).has_value());
+    CHECK(info.Error.find("compression") != std::string::npos);
+
+    const auto dir = std::filesystem::temp_directory_path() / "lapis_gltf_external";
+    std::filesystem::create_directories(dir);
+    const std::string gltf = R"({"asset":{"version":"2.0"},"buffers":[{"uri":"mesh%20data.bin","byteLength":4}],)"
+                             R"("images":[{"uri":"textures/albedo.png"},{"uri":"data:image/png;base64,AAAA"},{"uri":"/etc/passwd"}]})";
+    const std::string path = (dir / "model.gltf").string();
+    FileSystem::WriteText(path, gltf);
+    const auto files = GltfLoader::ExternalFiles(path);
+    CHECK(files.size() == 2 && files[0] == "mesh data.bin" && files[1] == "textures/albedo.png");
+    std::filesystem::remove_all(dir);
 }

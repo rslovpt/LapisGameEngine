@@ -17,6 +17,7 @@
 #include "Lapis/Renderer/GraphicsSettings.h"
 #include "Lapis/Renderer/Material.h"
 #include "Lapis/Renderer/Mesh.h"
+#include "Lapis/Renderer/ShaderTypes.h"
 #include "Lapis/Renderer/Texture.h"
 
 namespace Lapis {
@@ -87,6 +88,8 @@ public:
     void BeginFrame(const CameraView& camera, const Environment& env = {});
     void SetDirectionalLight(const DirectionalLight& light) { m_Sun = light; }
     void AddPointLight(const PointLight& light);
+    // Draws `mesh` with `material`. With no material, a model's own
+    // materials are used (one per part); meshes without any get the default.
     void Submit(const Ref<Mesh>& mesh, const Ref<Material>& material, const Mat4& transform, const Vec4& tint = Vec4(1.0f));
     void EndFrame();                    // renders everything into the window
 
@@ -107,6 +110,8 @@ private:
         Mat4      Transform;
         Vec4      Tint;
         AABB      WorldBounds;
+        u32       FirstIndex, IndexCount;   // the part of the mesh (SubMesh)
+        float     Depth;                    // translucent: distance to the camera (back to front)
     };
     struct DebugVertex { Vec3 Position; Vec4 Color; };
     // Per-instance data uploaded every frame: the model matrix as three rows
@@ -117,7 +122,7 @@ private:
         u32  Tint;
     };
     static_assert(sizeof(InstanceData) == 52, "InstanceData must stay packed");
-    struct Batch { Mesh* MeshPtr; Material* MaterialPtr; size_t First; u32 Count; };
+    struct Batch { Mesh* MeshPtr; Material* MaterialPtr; size_t First; u32 Count; u32 FirstIndex, IndexCount; };
 
     // A render target and its textures; everything is released automatically
     // (RAII). Members are destroyed in reverse order: RT first, then textures.
@@ -142,11 +147,15 @@ private:
     void PostPass();
     void SSAOPass();
     void BloomPass();
+    void ExposurePass();
     void CreatePostTargets();
     void CreatePipelines();
     void DestroyPipelines();
     void FullscreenPass(RHI::PipelineHandle pipeline);
     RHI::BufferView BuildBatches(const std::vector<const DrawItem*>& items, std::vector<Batch>& out);
+    void BindMaterial(const Material& m);
+    void TranslucentPass(const ShaderTypes::LitPass& pass, const Frustum& frustum);
+    void AddItem(Mesh* mesh, Material* material, const Mat4& transform, const Vec4& tint, const AABB& bounds, u32 first, u32 count);
 
     RHI::Device* m_Device = nullptr;
     u32 m_Width = 0, m_Height = 0;               // output size
@@ -156,7 +165,9 @@ private:
     u32 m_Samples = 4;
 
     struct Pipelines {
-        RHI::OwnedPipeline Lit, Shadow, Sky, Line, SSAO, Blur, BloomDown, BloomUp, Composite, FXAA, Upscale, Sharpen;
+        RHI::OwnedPipeline Lit, LitTwoSided, Translucent, TranslucentTwoSided, Shadow, ShadowMasked;
+        RHI::OwnedPipeline Sky, Line, SSAO, Blur, BloomDown, BloomUp, Composite, FXAA, Upscale, Sharpen;
+        RHI::OwnedPipeline LumDown, LumAverage, LumAdapt;
     } m_P;
     u32 m_PipelineSamples = 0;                   // MSAA the scene pipelines were built for
 
@@ -166,6 +177,11 @@ private:
     Target m_AO, m_AOBlur;   // half internal resolution
     Target m_LDR[2];         // internal resolution
     Target m_Out;            // output resolution (upscale -> sharpen)
+    Target m_Lum, m_LumSmall;     // auto exposure: 64x64 log2 luminance, 8x8 averages
+    Target m_Adapted[2];          // 1x1 adapted log2 luminance (ping-pong: last frame / this frame)
+    u32    m_AdaptIndex = 0;
+    bool   m_AdaptValid = false;  // false: the next frame adapts instantly (first frame, settings change)
+    double m_LastFrameTime = 0.0; // seconds (steady clock), for the adaptation speed
     std::vector<Target> m_BloomMips;
     u32 m_ShadowMapSize = 0;
 
@@ -174,7 +190,7 @@ private:
     std::vector<u8>              m_Inside;
     std::vector<const DrawItem*> m_Visible, m_Casters;
     std::vector<Batch>           m_Batches;
-    Ref<Texture2D> m_White, m_Black;
+    Ref<Texture2D> m_White, m_Black, m_FlatNormal;
     GraphicsSettings m_Settings;
     GPUInfo m_GPU;
     Mat4  m_PrevViewProj = Mat4::Identity();
@@ -186,7 +202,8 @@ private:
     DirectionalLight  m_Sun;
     ShadowSettings    m_ShadowSettings;
     std::vector<PointLight> m_PointLights;
-    std::vector<DrawItem>   m_DrawList;
+    std::vector<DrawItem>   m_DrawList;      // opaque + masked
+    std::vector<DrawItem>   m_Translucent;   // alpha blended (drawn after the sky, back to front)
     std::vector<DebugVertex> m_Lines;
     RenderStats m_Stats;
     bool m_Initialized = false;

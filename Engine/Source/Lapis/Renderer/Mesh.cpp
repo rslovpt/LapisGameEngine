@@ -1,5 +1,8 @@
 #include "Lapis/Renderer/Mesh.h"
 
+#include <atomic>
+#include <limits>
+
 
 namespace Lapis {
 
@@ -23,8 +26,39 @@ void MeshData::RecalculateNormals() {
 }
 
 // --- Mesh ----------------------------------------------------------------------
+namespace {
+std::atomic<bool> s_RetainGeometry{false};
+}
+
+void Mesh::SetRetainGeometry(bool retain) { s_RetainGeometry = retain; }
+
+bool Mesh::Raycast(const Vec3& origin, const Vec3& dir, float& t) const {
+    float best = std::numeric_limits<float>::max();
+    for (size_t i = 0; i + 2 < m_Indices.size(); i += 3) {
+        float hit;
+        if (RayIntersectsTriangle(origin, dir, m_Positions[m_Indices[i]], m_Positions[m_Indices[i + 1]], m_Positions[m_Indices[i + 2]], hit) &&
+            hit < best)
+            best = hit;
+    }
+    if (best == std::numeric_limits<float>::max()) return false;
+    t = best;
+    return true;
+}
+
 Mesh::Mesh(const MeshData& data, const std::string& name)
-    : m_IndexCount((u32)data.Indices.size()), m_Bounds(data.ComputeBounds()), m_Name(name) {
+    : m_IndexCount((u32)data.Indices.size()), m_VertexCount((u32)data.Vertices.size()), m_Bounds(data.ComputeBounds()), m_Name(name) {
+    // Parts: keep the valid ranges; no parts (or none valid) = the whole mesh.
+    for (const SubMesh& s : data.SubMeshes)
+        if (s.IndexCount > 0 && s.FirstIndex <= m_IndexCount && s.IndexCount <= m_IndexCount - s.FirstIndex)
+            m_SubMeshes.push_back(s);
+    if (m_SubMeshes.empty()) m_SubMeshes.push_back({0, m_IndexCount, 0});
+    if (s_RetainGeometry) {
+        m_Positions.reserve(data.Vertices.size());
+        for (const Vertex& v : data.Vertices) m_Positions.push_back(v.Position);
+        m_Indices.reserve(data.Indices.size());
+        for (u32 i : data.Indices) if (i < m_Positions.size()) m_Indices.push_back(i);   // valid indices only
+        m_Indices.resize(m_Indices.size() / 3 * 3);
+    }
     RHI::Device* device = RHI::Current();
     if (!device || data.Vertices.empty() || data.Indices.empty()) return;
     RHI::BufferDesc vb;

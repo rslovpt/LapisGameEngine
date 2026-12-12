@@ -286,7 +286,7 @@ private:
     EntityID m_PaletteEntity;
     Vec2 m_PaletteAnchor;
     std::vector<std::string> m_ModelFiles, m_TextureFiles, m_SceneFiles, m_ScriptFiles;
-    std::vector<std::string> m_MeshOptions, m_TextureOptions;   // combo lists (cached per scan)
+    std::vector<std::string> m_MeshOptions, m_TextureOptions, m_NormalMapOptions;   // combo lists (cached per scan)
     std::vector<std::string> m_ComboScratch;
     std::vector<std::string> m_ModelNames;      // file stems of m_ModelFiles (cached per scan)
     std::vector<Icon>        m_ModelIcons;

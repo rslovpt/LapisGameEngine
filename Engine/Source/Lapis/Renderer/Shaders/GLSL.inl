@@ -49,6 +49,7 @@ layout(std140) uniform CB1 {
     vec4 u_Albedo;
     vec4 u_EmissiveMetallic;
     vec4 u_MaterialParams;   // roughness, unlit, tiling.xy
+    vec4 u_MaterialMaps;     // normal map scale (0 = none), occlusion strength, alpha cutoff (0 = off), two-sided
 };
 )"
 
@@ -106,7 +107,27 @@ in vec2 v_UV;
 in vec4 v_Tint;
 uniform sampler2D t0;          // albedo (sRGB texture)
 uniform sampler2DShadow t1;    // sun shadow atlas (2x2 cascades)
+uniform sampler2D t2;          // normal map (tangent space, linear)
+uniform sampler2D t3;          // metallic-roughness (G roughness, B metallic)
+uniform sampler2D t4;          // ambient occlusion (R)
+uniform sampler2D t5;          // emissive (sRGB)
 out vec4 o_Color;
+
+// Normal mapping without vertex tangents: the tangent frame comes from the
+// screen-space derivatives of position and UV (solved explicitly, so the
+// result does not depend on the API's screen orientation).
+vec3 PerturbNormal(vec3 N, vec3 p, vec2 uv, vec3 tn) {
+    vec3 dp1 = dFdx(p), dp2 = dFdy(p);
+    vec2 duv1 = dFdx(uv), duv2 = dFdy(uv);
+    float det = duv1.x * duv2.y - duv2.x * duv1.y;
+    float s = det < 0.0 ? -1.0 : 1.0;
+    vec3 T = (dp1 * duv2.y - dp2 * duv1.y) * s;
+    vec3 B = (dp2 * duv1.x - dp1 * duv2.x) * s;
+    T -= N * dot(N, T);
+    B -= N * dot(N, B);
+    float invmax = inversesqrt(max(max(dot(T, T), dot(B, B)), 1e-24));
+    return normalize(mat3(T * invmax, B * invmax, N) * tn);
+}
 
 // ---- shadows: cascaded shadow maps with normal offset + PCF ----
 float CascadeShadow(int c, vec3 N, float NdotL) {
@@ -193,16 +214,25 @@ vec3 EnvBRDFApprox(vec3 F0, float roughness, float NoV) {
 }
 
 void main() {
-    float roughness = clamp(u_MaterialParams.x, 0.045, 1.0);
-    float metallic = u_EmissiveMetallic.w;
-    vec3 emissive = u_EmissiveMetallic.rgb;
+    // Every texture fetch and derivative happens before a possible discard.
     vec4 tex = texture(t0, v_UV);
+    vec4 mr = texture(t3, v_UV);
+    float ao = mix(1.0, texture(t4, v_UV).r, u_MaterialMaps.y);
+    vec3 emissive = u_EmissiveMetallic.rgb * texture(t5, v_UV).rgb;
     vec3 albedo = pow(u_Albedo.rgb * v_Tint.rgb, vec3(2.2)) * tex.rgb;
     float alpha = u_Albedo.a * v_Tint.a * tex.a;
-    if (u_MaterialParams.y > 0.5) { o_Color = vec4(albedo + emissive, alpha); return; }
-
     vec3 N = normalize(v_Normal);
     if (!gl_FrontFacing) N = -N;
+    if (u_MaterialMaps.x != 0.0) {
+        vec3 tn = texture(t2, v_UV).xyz * 2.0 - 1.0;
+        tn.xy *= u_MaterialMaps.x;
+        N = PerturbNormal(N, v_WorldPos, v_UV, normalize(tn));
+    }
+    if (alpha < u_MaterialMaps.z) discard;   // masked (cut-out) materials
+    if (u_MaterialParams.y > 0.5) { o_Color = vec4(albedo + emissive, alpha); return; }
+    float roughness = clamp(u_MaterialParams.x * mr.g, 0.045, 1.0);
+    float metallic = clamp(u_EmissiveMetallic.w * mr.b, 0.0, 1.0);
+
     vec3 V = normalize(u_CameraPos.xyz - v_WorldPos);
     vec3 L = normalize(-u_SunDirection.xyz);
     float NoL = max(dot(N, L), 0.0);
@@ -222,11 +252,11 @@ void main() {
     float NoV = max(dot(N, V), 1e-4);
     vec3 F0 = mix(vec3(0.04), albedo, metallic);
     vec3 specColor = EnvBRDFApprox(F0, roughness, NoV);
-    color += Irradiance(N) * albedo * (1.0 - metallic) * u_AmbientSky.w;
+    color += Irradiance(N) * albedo * (1.0 - metallic) * u_AmbientSky.w * ao;
     vec3 R = reflect(-V, N);
     vec3 env = mix(SkyColor(R), Irradiance(R), smoothstep(0.0, 0.8, roughness));
     float occlusion = mix(0.35, 1.0, shadow) * clamp(1.0 + dot(R, N), 0.0, 1.0);
-    color += env * specColor * u_Params.x * mix(1.0, occlusion, 1.0 - roughness * 0.5);
+    color += env * specColor * u_Params.x * mix(1.0, occlusion, 1.0 - roughness * 0.5) * ao;
     color += emissive;
 
     // Height fog that takes the sky's color (sunsets tint it), plus sun inscattering.
@@ -262,6 +292,36 @@ void main() {
 inline const char* ShadowFS = R"(
 #version 330 core
 void main() {}
+)";
+
+// Shadows of masked (cut-out) materials: the albedo alpha decides.
+inline const char* ShadowMaskedVS = R"(
+#version 330 core
+layout(std140) uniform CB0 { mat4 u_LightSpace; };
+layout(std140) uniform CB1 { vec4 u_Albedo; vec4 u_EmissiveMetallic; vec4 u_MaterialParams; vec4 u_MaterialMaps; };
+layout(location = 0) in vec3 a_Position;
+layout(location = 2) in vec2 a_UV;
+layout(location = 3) in vec4 a_Row0;
+layout(location = 4) in vec4 a_Row1;
+layout(location = 5) in vec4 a_Row2;
+layout(location = 7) in vec4 a_Tint;
+layout(location = 8) in vec4 a_Color;
+out vec2 v_UV;
+out float v_Alpha;
+void main() {
+    vec4 p = vec4(a_Position, 1.0);
+    v_UV = a_UV * u_MaterialParams.zw;
+    v_Alpha = u_Albedo.a * a_Tint.a * a_Color.a;
+    gl_Position = u_LightSpace * vec4(dot(a_Row0, p), dot(a_Row1, p), dot(a_Row2, p), 1.0);
+}
+)";
+inline const char* ShadowMaskedFS = R"(
+#version 330 core
+layout(std140) uniform CB1 { vec4 u_Albedo; vec4 u_EmissiveMetallic; vec4 u_MaterialParams; vec4 u_MaterialMaps; };
+uniform sampler2D t0;
+in vec2 v_UV;
+in float v_Alpha;
+void main() { if (texture(t0, v_UV).a * v_Alpha < u_MaterialMaps.z) discard; }
 )";
 
 inline const char* LineVS = R"(
@@ -435,12 +495,13 @@ void main() {
 
 inline const char* CompositeFS = R"(
 #version 330 core
-layout(std140) uniform CB0 { mat4 u_InvViewProj; mat4 u_PrevViewProj; vec4 u_A; vec4 u_B; vec4 u_C; vec4 u_D; };
+layout(std140) uniform CB0 { mat4 u_InvViewProj; mat4 u_PrevViewProj; vec4 u_A; vec4 u_B; vec4 u_C; vec4 u_D; vec4 u_E; };
 in vec2 v_UV;
 uniform sampler2D t0;   // HDR
 uniform sampler2D t1;   // depth
 uniform sampler2D t2;   // AO
 uniform sampler2D t3;   // bloom
+uniform sampler2D t4;   // adapted log2 luminance (1x1, auto exposure)
 out vec4 o_Color;
 
 vec3 Scene(vec2 uv) {
@@ -482,6 +543,10 @@ float Hash(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.0
 
 void main() {
     float exposure = u_A.x, contrast = u_A.z, saturation = u_A.w;
+    if (u_D.y > 0.5) {   // auto exposure: bring the metered average to the key value
+        float avg = exp2(clamp(texelFetch(t4, ivec2(0), 0).r, u_E.x, u_E.y));
+        exposure *= u_D.z / avg;
+    }
     int tonemapper = int(u_A.y + 0.5);
     float temperature = u_B.x, gamma = u_B.y, vignette = u_B.z, grain = u_B.w;
     float bloomIntensity = u_C.y, aoIntensity = u_C.z, motionBlur = u_C.w;
@@ -516,6 +581,58 @@ void main() {
     if (grain > 0.0) ldr += (Hash(gl_FragCoord.xy + fract(u_D.x) * 113.0) - 0.5) * grain * 0.08;
     ldr = clamp(ldr, 0.0, 1.0);
     o_Color = vec4(ldr, dot(ldr, vec3(0.299, 0.587, 0.114)));
+}
+)";
+
+// ---------------------------------------------------------------------------
+// Auto exposure: log2 luminance of the scene (64x64, 16 taps per pixel) ->
+// 8x8 block averages -> one center-weighted value, blended with last frame's.
+// ---------------------------------------------------------------------------
+inline const char* LumDownFS = R"(
+#version 330 core
+layout(std140) uniform CB0 { vec4 u_Params; };
+uniform sampler2D t0;   // HDR scene
+in vec2 v_UV;
+out vec4 o_Color;
+void main() {
+    float sum = 0.0;
+    for (int y = 0; y < 4; ++y)
+        for (int x = 0; x < 4; ++x) {
+            vec3 c = texture(t0, v_UV + (vec2(x, y) - 1.5) * u_Params.zw).rgb;
+            sum += log2(max(dot(c, vec3(0.2126, 0.7152, 0.0722)), 1e-4));
+        }
+    o_Color = vec4(clamp(sum / 16.0, -16.0, 16.0));
+}
+)";
+inline const char* LumAverageFS = R"(
+#version 330 core
+uniform sampler2D t0;   // 64x64 log2 luminance
+out vec4 o_Color;
+void main() {
+    ivec2 base = ivec2(gl_FragCoord.xy) * 8;
+    float sum = 0.0;
+    for (int y = 0; y < 8; ++y)
+        for (int x = 0; x < 8; ++x) sum += texelFetch(t0, base + ivec2(x, y), 0).r;
+    o_Color = vec4(sum / 64.0);
+}
+)";
+inline const char* LumAdaptFS = R"(
+#version 330 core
+layout(std140) uniform CB0 { vec4 u_Params; };
+uniform sampler2D t0;   // 8x8 block averages
+uniform sampler2D t1;   // last frame's adapted value (1x1)
+out vec4 o_Color;
+void main() {
+    float sum = 0.0, weights = 0.0;
+    for (int y = 0; y < 8; ++y)
+        for (int x = 0; x < 8; ++x) {
+            vec2 d = (vec2(x, y) + 0.5) / 8.0 - 0.5;
+            float w = 1.0 - 0.6 * min(length(d) * 2.0, 1.0);   // center-weighted metering
+            sum += texelFetch(t0, ivec2(x, y), 0).r * w;
+            weights += w;
+        }
+    float prev = texelFetch(t1, ivec2(0), 0).r;
+    o_Color = vec4(mix(prev, sum / weights, u_Params.x));
 }
 )";
 

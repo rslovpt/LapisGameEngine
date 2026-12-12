@@ -39,10 +39,11 @@ struct LitPass {                 // CB0 of "Lit"
     PointLightData Lights[MaxPointLights];
 };
 
-struct Material {                // CB1 of "Lit"
+struct Material {                // CB1 of "Lit" and "ShadowMasked"
     Vec4 Albedo;                 // sRGB rgba
     Vec4 EmissiveMetallic;       // rgb emissive (linear), w metallic
     Vec4 Params;                 // x roughness, y unlit, zw tiling
+    Vec4 Maps;                   // x normal map scale (0 = none), y occlusion strength, z alpha cutoff (0 = off), w two-sided
 };
 
 struct MatrixOnly {              // CB0 of "Shadow" and "Line"
@@ -80,7 +81,12 @@ struct Composite {               // CB0 of "Composite"
     Vec4 A;                      // exposure, tonemapper, contrast, saturation
     Vec4 B;                      // temperature, gamma, vignette, grain
     Vec4 C;                      // chromatic aberration, bloom intensity, AO intensity, motion blur
-    Vec4 D;                      // time
+    Vec4 D;                      // time, auto exposure on, key value (middle gray * compensation)
+    Vec4 E;                      // auto exposure: min / max metered log2 luminance
+};
+
+struct Luminance {               // CB0 of "LumDown", "LumAverage", "LumAdapt"
+    Vec4 Params;                 // LumDown: zw tap step (uv); LumAdapt: x blend toward the new value
 };
 
 struct Upscale {                 // CB0 of "Upscale"

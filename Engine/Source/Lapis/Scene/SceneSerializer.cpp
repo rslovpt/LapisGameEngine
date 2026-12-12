@@ -145,7 +145,13 @@ std::string Serialize(Scene& scene) {
                   << " emissive=" << V3(m->Emissive) << " tiling=" << Num(m->Tiling.x) << "," << Num(m->Tiling.y)
                   << " unlit=" << (m->Unlit ? 1 : 0) << " shadows=" << (m->CastShadows ? 1 : 0);
                 if (m->AlbedoMap && !m->AlbedoMap->GetPath().empty()) o << " texture=" << Quote(m->AlbedoMap->GetPath());
+                if (m->NormalMap && !m->NormalMap->GetPath().empty())
+                    o << " normalmap=" << Quote(m->NormalMap->GetPath()) << " normalscale=" << Num(m->NormalScale);
+                if (m->Blend != AlphaMode::Opaque) o << " blend=" << AlphaModeName(m->Blend);
+                if (m->IsMasked()) o << " cutoff=" << Num(m->AlphaCutoff);
+                if (m->DoubleSided) o << " twosided=1";
             }
+            if (!mr->UseMeshMaterials) o << " meshmaterials=0";
             if (!mr->Visible) o << " visible=0";
             o << "\n";
         }
@@ -250,19 +256,26 @@ bool Deserialize(Scene& scene, const std::string& text, std::string* error, bool
             // Objects with identical material settings share one material (and
             // batch into instanced draws); the color becomes the per-object tint.
             mr.Tint = l.V4("color", Vec4(1.0f));
-            const std::string texture = l.Str("texture", "");
-            const float roughness = l.F("roughness", 0.5f), metallic = l.F("metallic", 0.0f);
-            const Vec3 emissive = l.V3("emissive", Vec3(0.0f));
-            const Vec2 tiling = l.V2("tiling", Vec2(1.0f));
-            const bool unlit = l.B("unlit", false), shadows = l.B("shadows", true);
+            mr.UseMeshMaterials = l.B("meshmaterials", true);
+            Material mat;
+            mat.Roughness = l.F("roughness", 0.5f);
+            mat.Metallic = l.F("metallic", 0.0f);
+            mat.Emissive = l.V3("emissive", Vec3(0.0f));
+            mat.Tiling = l.V2("tiling", Vec2(1.0f));
+            mat.Unlit = l.B("unlit", false);
+            mat.CastShadows = l.B("shadows", true);
+            mat.Blend = ParseAlphaMode(l.Str("blend", "Opaque"));
+            mat.AlphaCutoff = l.F("cutoff", 0.5f);
+            mat.DoubleSided = l.B("twosided", false);
+            mat.NormalScale = l.F("normalscale", 1.0f);
+            const std::string texture = l.Str("texture", ""), normalMap = l.Str("normalmap", "");
             if (loadAssets) {
                 mr.MeshAsset = scene.GetAssets().GetMesh(mr.MeshName);
-                mr.MaterialAsset = scene.GetAssets().GetSharedMaterial(texture, roughness, metallic, emissive, tiling, unlit, shadows);
+                if (!texture.empty()) mat.AlbedoMap = scene.GetAssets().GetTexture(texture);
+                if (!normalMap.empty()) mat.NormalMap = scene.GetAssets().GetTexture(normalMap, false);
+                mr.MaterialAsset = scene.GetAssets().GetSharedMaterial(mat);
             } else {
-                auto mat = CreateRef<Material>();
-                mat->Roughness = roughness; mat->Metallic = metallic; mat->Emissive = emissive;
-                mat->Tiling = tiling; mat->Unlit = unlit; mat->CastShadows = shadows;
-                mr.MaterialAsset = mat;
+                mr.MaterialAsset = CreateRef<Material>(mat);
             }
         } else if (l.Tag == "Collider") {
             auto& c = current.Add<ColliderComponent>();

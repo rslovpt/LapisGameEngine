@@ -119,6 +119,7 @@ inline Vec3 Min(const Vec3& a, const Vec3& b) { return {std::min(a.x, b.x), std:
 inline Vec3 Max(const Vec3& a, const Vec3& b) { return {std::max(a.x, b.x), std::max(a.y, b.y), std::max(a.z, b.z)}; }
 inline Vec3 Abs(const Vec3& v) { return {std::fabs(v.x), std::fabs(v.y), std::fabs(v.z)}; }
 inline Vec3 Reflect(const Vec3& v, const Vec3& n) { return v - n * (2.0f * Dot(v, n)); }
+inline bool NearlyEqual(const Vec2& a, const Vec2& b, float eps = 1e-4f) { return NearlyEqual(a.x, b.x, eps) && NearlyEqual(a.y, b.y, eps); }
 inline bool NearlyEqual(const Vec3& a, const Vec3& b, float eps = 1e-4f) {
     return NearlyEqual(a.x, b.x, eps) && NearlyEqual(a.y, b.y, eps) && NearlyEqual(a.z, b.z, eps);
 }

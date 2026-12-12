@@ -83,10 +83,15 @@ cbuffer CB0 : register(b0) {
 cbuffer CB1 : register(b1) {
     float4 u_Albedo;
     float4 u_EmissiveMetallic;
-    float4 u_MaterialParams;
+    float4 u_MaterialParams;   // roughness, unlit, tiling.xy
+    float4 u_MaterialMaps;     // normal map scale (0 = none), occlusion strength, alpha cutoff (0 = off), two-sided
 };
 Texture2D t0 : register(t0);   // albedo (sRGB)
 Texture2D t1 : register(t1);   // shadow atlas (depth)
+Texture2D t2 : register(t2);   // normal map (tangent space, linear)
+Texture2D t3 : register(t3);   // metallic-roughness (G roughness, B metallic)
+Texture2D t4 : register(t4);   // ambient occlusion (R)
+Texture2D t5 : register(t5);   // emissive (sRGB)
 
 struct VSIn {
     float3 Position : ATTRIB0;
@@ -123,6 +128,21 @@ VSOut VSMain(VSIn i) {
 }
 
 static const float PI = 3.14159265;
+
+// Normal mapping without vertex tangents (see GLSL.inl PerturbNormal): the
+// explicit solve does not depend on the screen's y direction.
+float3 PerturbNormal(float3 N, float3 p, float2 uv, float3 tn) {
+    float3 dp1 = ddx(p), dp2 = ddy(p);
+    float2 duv1 = ddx(uv), duv2 = ddy(uv);
+    float det = duv1.x * duv2.y - duv2.x * duv1.y;
+    float s = det < 0.0 ? -1.0 : 1.0;
+    float3 T = (dp1 * duv2.y - dp2 * duv1.y) * s;
+    float3 B = (dp2 * duv1.x - dp1 * duv2.x) * s;
+    T -= N * dot(N, T);
+    B -= N * dot(N, B);
+    float invmax = rsqrt(max(max(dot(T, T), dot(B, B)), 1e-24));
+    return normalize(T * invmax * tn.x + B * invmax * tn.y + N * tn.z);
+}
 )" LAPIS_HLSL_SKY_FN R"(
 
 float CascadeShadow(int c, float3 worldPos, float3 N, float NdotL) {
@@ -205,16 +225,25 @@ float3 EnvBRDFApprox(float3 F0, float roughness, float NoV) {
 }
 
 float4 PSMain(VSOut i, bool front : SV_IsFrontFace) : SV_Target {
-    float roughness = clamp(u_MaterialParams.x, 0.045, 1.0);
-    float metallic = u_EmissiveMetallic.w;
-    float3 emissive = u_EmissiveMetallic.rgb;
+    // Every texture fetch and derivative happens before a possible discard.
     float4 tex = t0.Sample(sAniso, i.UV);
+    float4 mr = t3.Sample(sAniso, i.UV);
+    float ao = lerp(1.0, t4.Sample(sAniso, i.UV).r, u_MaterialMaps.y);
+    float3 emissive = u_EmissiveMetallic.rgb * t5.Sample(sAniso, i.UV).rgb;
     float3 albedo = pow(abs(u_Albedo.rgb * i.Tint.rgb), (float3)2.2) * tex.rgb;
     float alpha = u_Albedo.a * i.Tint.a * tex.a;
-    if (u_MaterialParams.y > 0.5) return float4(albedo + emissive, alpha);
-
     float3 N = normalize(i.Normal);
     if (!front) N = -N;
+    if (u_MaterialMaps.x != 0.0) {
+        float3 tn = t2.Sample(sAniso, i.UV).xyz * 2.0 - 1.0;
+        tn.xy *= u_MaterialMaps.x;
+        N = PerturbNormal(N, i.WorldPos, i.UV, normalize(tn));
+    }
+    if (alpha < u_MaterialMaps.z) discard;   // masked (cut-out) materials
+    if (u_MaterialParams.y > 0.5) return float4(albedo + emissive, alpha);
+    float roughness = clamp(u_MaterialParams.x * mr.g, 0.045, 1.0);
+    float metallic = saturate(u_EmissiveMetallic.w * mr.b);
+
     float3 V = normalize(u_CameraPos.xyz - i.WorldPos);
     float3 L = normalize(-u_SunDirection.xyz);
     float NoL = max(dot(N, L), 0.0);
@@ -233,11 +262,11 @@ float4 PSMain(VSOut i, bool front : SV_IsFrontFace) : SV_Target {
     float NoV = max(dot(N, V), 1e-4);
     float3 F0 = lerp((float3)0.04, albedo, metallic);
     float3 specColor = EnvBRDFApprox(F0, roughness, NoV);
-    color += Irradiance(N) * albedo * (1.0 - metallic) * u_AmbientSky.w;
+    color += Irradiance(N) * albedo * (1.0 - metallic) * u_AmbientSky.w * ao;
     float3 R = reflect(-V, N);
     float3 env = lerp(SkyColor(R), Irradiance(R), smoothstep(0.0, 0.8, roughness));
     float occlusion = lerp(0.35, 1.0, shadow) * saturate(1.0 + dot(R, N));
-    color += env * specColor * u_Params.x * lerp(1.0, occlusion, 1.0 - roughness * 0.5);
+    color += env * specColor * u_Params.x * lerp(1.0, occlusion, 1.0 - roughness * 0.5) * ao;
     color += emissive;
 
     float3 toPixel = i.WorldPos - u_CameraPos.xyz;
@@ -268,6 +297,31 @@ float4 VSMain(VSIn i) : SV_Position {
     return ClipFix(mul(u_LightSpace, world));
 }
 void PSMain() {}
+)";
+
+inline const char* ShadowMasked = LAPIS_HLSL_PRELUDE R"(
+cbuffer CB0 : register(b0) { float4x4 u_LightSpace; };
+cbuffer CB1 : register(b1) { float4 u_Albedo; float4 u_EmissiveMetallic; float4 u_MaterialParams; float4 u_MaterialMaps; };
+Texture2D t0 : register(t0);
+struct VSIn {
+    float3 Position : ATTRIB0;
+    float3 Normal   : ATTRIB1;
+    float2 UV       : ATTRIB2;
+    float4 R0 : ATTRIB3; float4 R1 : ATTRIB4; float4 R2 : ATTRIB5;   // model matrix rows
+    float4 Tint     : ATTRIB7;
+    float4 Color    : ATTRIB8;
+};
+struct VSOut { float4 Pos : SV_Position; float2 UV : TEXCOORD0; float Alpha : TEXCOORD1; };
+VSOut VSMain(VSIn i) {
+    VSOut o;
+    float4 p = float4(i.Position, 1.0);
+    float4 world = float4(dot(i.R0, p), dot(i.R1, p), dot(i.R2, p), 1.0);
+    o.UV = i.UV * u_MaterialParams.zw;
+    o.Alpha = u_Albedo.a * i.Tint.a * i.Color.a;
+    o.Pos = ClipFix(mul(u_LightSpace, world));
+    return o;
+}
+void PSMain(VSOut i) { if (t0.Sample(sAniso, i.UV).a * i.Alpha < u_MaterialMaps.z) discard; }
 )";
 
 inline const char* Line = LAPIS_HLSL_PRELUDE R"(
@@ -419,11 +473,12 @@ float4 PSMain(FSOut i) : SV_Target {
 )";
 
 inline const char* Composite = LAPIS_HLSL_PRELUDE LAPIS_HLSL_FULLSCREEN_VS R"(
-cbuffer CB0 : register(b0) { float4x4 u_InvViewProj; float4x4 u_PrevViewProj; float4 u_A; float4 u_B; float4 u_C; float4 u_D; };
+cbuffer CB0 : register(b0) { float4x4 u_InvViewProj; float4x4 u_PrevViewProj; float4 u_A; float4 u_B; float4 u_C; float4 u_D; float4 u_E; };
 Texture2D t0 : register(t0);   // HDR
 Texture2D t1 : register(t1);   // depth
 Texture2D t2 : register(t2);   // AO
 Texture2D t3 : register(t3);   // bloom
+Texture2D t4 : register(t4);   // adapted log2 luminance (1x1, auto exposure)
 float3 Tex0(float2 uv) { return t0.SampleLevel(sLinearClamp, RTUV(uv), 0).rgb; }
 float3 Scene(float2 uv) {
     float ca = u_C.x;
@@ -463,6 +518,10 @@ float Hash(float2 p) { return frac(52.9829189 * frac(dot(p, float2(0.06711056, 0
 
 float4 PSMain(FSOut i) : SV_Target {
     float exposure = u_A.x, contrast = u_A.z, saturation = u_A.w;
+    if (u_D.y > 0.5) {   // auto exposure: bring the metered average to the key value
+        float avg = exp2(clamp(t4.Load(int3(0, 0, 0)).r, u_E.x, u_E.y));
+        exposure *= u_D.z / avg;
+    }
     int tonemapper = (int)(u_A.y + 0.5);
     float temperature = u_B.x, gamma = u_B.y, vignette = u_B.z, grain = u_B.w;
     float bloomIntensity = u_C.y, aoIntensity = u_C.z, motionBlur = u_C.w;
@@ -497,6 +556,48 @@ float4 PSMain(FSOut i) : SV_Target {
     if (grain > 0.0) ldr += (Hash(i.Pos.xy + frac(u_D.x) * 113.0) - 0.5) * grain * 0.08;
     ldr = saturate(ldr);
     return float4(ldr, dot(ldr, float3(0.299, 0.587, 0.114)));
+}
+)";
+
+// Auto exposure (see GLSL.inl).
+inline const char* LumDown = LAPIS_HLSL_PRELUDE LAPIS_HLSL_FULLSCREEN_VS R"(
+cbuffer CB0 : register(b0) { float4 u_Params; };
+Texture2D t0 : register(t0);
+float4 PSMain(FSOut i) : SV_Target {
+    float sum = 0.0;
+    [unroll] for (int y = 0; y < 4; ++y)
+        [unroll] for (int x = 0; x < 4; ++x) {
+            float3 c = t0.Sample(sLinearClamp, RTUV(i.UV + (float2(x, y) - 1.5) * u_Params.zw)).rgb;
+            sum += log2(max(dot(c, float3(0.2126, 0.7152, 0.0722)), 1e-4));
+        }
+    return (float4)clamp(sum / 16.0, -16.0, 16.0);
+}
+)";
+inline const char* LumAverage = LAPIS_HLSL_PRELUDE LAPIS_HLSL_FULLSCREEN_VS R"(
+Texture2D t0 : register(t0);
+float4 PSMain(FSOut i) : SV_Target {
+    int2 base = int2(i.Pos.xy) * 8;
+    float sum = 0.0;
+    [unroll] for (int y = 0; y < 8; ++y)
+        [unroll] for (int x = 0; x < 8; ++x) sum += t0.Load(int3(base + int2(x, y), 0)).r;
+    return (float4)(sum / 64.0);
+}
+)";
+inline const char* LumAdapt = LAPIS_HLSL_PRELUDE LAPIS_HLSL_FULLSCREEN_VS R"(
+cbuffer CB0 : register(b0) { float4 u_Params; };
+Texture2D t0 : register(t0);
+Texture2D t1 : register(t1);
+float4 PSMain(FSOut i) : SV_Target {
+    float sum = 0.0, weights = 0.0;
+    [unroll] for (int y = 0; y < 8; ++y)
+        [unroll] for (int x = 0; x < 8; ++x) {
+            float2 d = (float2(x, y) + 0.5) / 8.0 - 0.5;
+            float w = 1.0 - 0.6 * min(length(d) * 2.0, 1.0);
+            sum += t0.Load(int3(x, y, 0)).r * w;
+            weights += w;
+        }
+    float prev = t1.Load(int3(0, 0, 0)).r;
+    return (float4)lerp(prev, sum / weights, u_Params.x);
 }
 )";
 

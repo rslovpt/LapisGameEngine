@@ -1,5 +1,7 @@
 #include "Lapis/Renderer/Renderer.h"
 
+#include <chrono>
+
 #include <algorithm>
 #include <cmath>
 
@@ -80,11 +82,21 @@ bool Renderer::Init(RHI::Device& device, u32 width, u32 height, u32 msaaSamples)
 
     m_White = Texture2D::CreateSolid({1, 1, 1, 1});
     m_Black = Texture2D::CreateSolid({0, 0, 0, 1});
+    {
+        Image flat;   // (0.5, 0.5, 1): a tangent-space normal pointing straight out
+        flat.Width = flat.Height = 1;
+        flat.Pixels = {128, 128, 255, 255};
+        TextureSpec spec;
+        spec.SRGB = false;
+        spec.Mipmaps = false;
+        spec.Filter = TextureFilter::Nearest;
+        m_FlatNormal = CreateRef<Texture2D>(flat, spec);
+    }
     m_ShadowMapSize = m_ShadowSettings.MapSize;
     CreateTarget(m_ShadowMap, m_ShadowMapSize, m_ShadowMapSize, RHI::Format::None, ShadowFormat, 1, "ShadowMap");
     CreatePostTargets();
     CreatePipelines();
-    if (!m_P.Lit || !m_P.Shadow || !m_P.Sky || !m_P.Composite || !m_P.Line) {
+    if (!m_P.Lit || !m_P.LitTwoSided || !m_P.Translucent || !m_P.Shadow || !m_P.ShadowMasked || !m_P.Sky || !m_P.Composite || !m_P.Line) {
         LAPIS_FATAL("Renderer: built-in shaders failed to compile on {}", RHI::APIName(info.Api));
         return false;
     }
@@ -111,14 +123,22 @@ void Renderer::CreatePipelines() {
     auto none = [](PipelineDesc&) {};
 
     // Scene pipelines (HDR target, MSAA).
-    m_P.Lit = make("Lit", HDRFormat, RF::D24, m_Samples, [](PipelineDesc& d) {
-        d.Attributes = MeshLayout(true, true);
-        d.Strides[0] = sizeof(Vertex);
-        d.Strides[1] = sizeof(InstanceData);
-        d.Cull = CullMode::Back;
-        d.Depth = DepthMode::Less;
-        d.Blend = BlendMode::Opaque;
-    });
+    // Lit variants: opaque / masked (one-sided, two-sided) and translucent
+    // (alpha blended, depth test without writes).
+    auto lit = [&](CullMode cull, bool translucent) {
+        return make("Lit", HDRFormat, RF::D24, m_Samples, [&](PipelineDesc& d) {
+            d.Attributes = MeshLayout(true, true);
+            d.Strides[0] = sizeof(Vertex);
+            d.Strides[1] = sizeof(InstanceData);
+            d.Cull = cull;
+            d.Depth = translucent ? DepthMode::LessEqualRead : DepthMode::Less;
+            d.Blend = translucent ? BlendMode::Alpha : BlendMode::Opaque;
+        });
+    };
+    m_P.Lit = lit(CullMode::Back, false);
+    m_P.LitTwoSided = lit(CullMode::None, false);
+    m_P.Translucent = lit(CullMode::Back, true);
+    m_P.TranslucentTwoSided = lit(CullMode::None, true);
     m_P.Sky = make("Sky", HDRFormat, RF::D24, m_Samples, [](PipelineDesc& d) { d.Depth = DepthMode::LessEqualRead; });
     m_P.Line = make("Line", HDRFormat, RF::D24, m_Samples, [](PipelineDesc& d) {
         d.Attributes = {{0, 0, AttribFormat::Float3, 0}, {1, 0, AttribFormat::Float4, 12}};
@@ -135,6 +155,15 @@ void Renderer::CreatePipelines() {
         d.DepthBias = 4.0f;
         d.SlopeBias = 2.0f;
     });
+    m_P.ShadowMasked = make("ShadowMasked", RF::None, ShadowFormat, 1, [](PipelineDesc& d) {
+        d.Attributes = MeshLayout(true, true);
+        d.Strides[0] = sizeof(Vertex);
+        d.Strides[1] = sizeof(InstanceData);
+        d.Cull = CullMode::None;
+        d.Depth = DepthMode::Less;
+        d.DepthBias = 4.0f;
+        d.SlopeBias = 2.0f;
+    });
     // Post (single-sampled).
     m_P.SSAO = make("SSAO", RF::RGBA8, RF::None, 1, none);
     m_P.Blur = make("Blur", RF::RGBA8, RF::None, 1, none);
@@ -142,6 +171,9 @@ void Renderer::CreatePipelines() {
     m_P.BloomUp = make("BloomUp", HDRFormat, RF::None, 1, [](PipelineDesc& d) { d.Blend = BlendMode::Additive; });
     m_P.Composite = make("Composite", RF::RGBA8, RF::None, 1, none);
     m_P.FXAA = make("FXAA", RF::RGBA8, RF::None, 1, none);
+    m_P.LumDown = make("LumDown", RF::R32F, RF::None, 1, none);
+    m_P.LumAverage = make("LumAverage", RF::R32F, RF::None, 1, none);
+    m_P.LumAdapt = make("LumAdapt", RF::R32F, RF::None, 1, none);
     m_P.Upscale = make("Upscale", RF::RGBA8, RF::None, 1, none);
     m_P.Sharpen = make("Sharpen", RF::RGBA8, RF::None, 1, none);
     m_PipelineSamples = m_Samples;
@@ -154,11 +186,13 @@ void Renderer::Shutdown() {
     DestroyPipelines();
     DestroyTarget(m_HDR); DestroyTarget(m_Resolve); DestroyTarget(m_ShadowMap);
     DestroyTarget(m_AO); DestroyTarget(m_AOBlur); DestroyTarget(m_LDR[0]); DestroyTarget(m_LDR[1]); DestroyTarget(m_Out);
+    DestroyTarget(m_Lum); DestroyTarget(m_LumSmall); DestroyTarget(m_Adapted[0]); DestroyTarget(m_Adapted[1]);
+    m_AdaptValid = false;
     for (Target& t : m_BloomMips) DestroyTarget(t);
     m_BloomMips.clear();
-    m_White.reset(); m_Black.reset();
+    m_White.reset(); m_Black.reset(); m_FlatNormal.reset();
     // Release memory (not just size): the renderer may be re-initialized on another device.
-    m_PointLights = {}; m_Lines = {}; m_InstanceData = {}; m_DrawList = {};
+    m_PointLights = {}; m_Lines = {}; m_InstanceData = {}; m_DrawList = {}; m_Translucent = {};
     m_Inside = {}; m_Visible = {}; m_Casters = {}; m_Batches = {};
     m_Initialized = false;
     m_Device = nullptr;
@@ -199,6 +233,10 @@ void Renderer::CreatePostTargets() {
     CreateTarget(m_LDR[0], rw, rh, Format::RGBA8, Format::None, 1, "LDR0");
     CreateTarget(m_LDR[1], rw, rh, Format::RGBA8, Format::None, 1, "LDR1");
     CreateTarget(m_Out, m_Width, m_Height, Format::RGBA8, Format::None, 1, "Output");
+    CreateTarget(m_Lum, 64, 64, Format::R32F, Format::None, 1, "Luminance");
+    CreateTarget(m_LumSmall, 8, 8, Format::R32F, Format::None, 1, "LuminanceAverage");
+    CreateTarget(m_Adapted[0], 1, 1, Format::R32F, Format::None, 1, "AdaptedLuminance");
+    CreateTarget(m_Adapted[1], 1, 1, Format::R32F, Format::None, 1, "AdaptedLuminance");
 
     // Bloom chain: half resolution down to ~8 px, at most 6 levels.
     u32 w = rw / 2, h = rh / 2;
@@ -245,6 +283,7 @@ void Renderer::BeginFrame(const CameraView& camera, const Environment& env) {
     m_Camera = camera;
     m_Env = env;
     m_DrawList.clear();
+    m_Translucent.clear();
     m_PointLights.clear();
     m_Lines.clear();
     m_Stats = {};
@@ -258,19 +297,41 @@ void Renderer::AddPointLight(const PointLight& light) {
     if (m_PointLights.size() < 1024) m_PointLights.push_back(light);
 }
 
+void Renderer::AddItem(Mesh* mesh, Material* material, const Mat4& transform, const Vec4& tint, const AABB& bounds, u32 first, u32 count) {
+    if (count == 0) return;
+    if (material && material->IsTranslucent())
+        m_Translucent.push_back({mesh, material, transform, tint, bounds, first, count, 0.0f});
+    else
+        m_DrawList.push_back({mesh, material, transform, tint, bounds, first, count, 0.0f});
+}
+
 void Renderer::Submit(const Ref<Mesh>& mesh, const Ref<Material>& material, const Mat4& transform, const Vec4& tint) {
     if (!mesh) return;
     ++m_Stats.Submitted;
-    m_DrawList.push_back({mesh.get(), material.get(), transform, tint, mesh->GetBounds().Transformed(transform)});
+    const AABB bounds = mesh->GetBounds().Transformed(transform);
+    if (material || !mesh->HasMaterials()) {   // one material for the whole mesh: a single draw
+        AddItem(mesh.get(), material.get(), transform, tint, bounds, 0, mesh->GetIndexCount());
+        return;
+    }
+    const auto& materials = mesh->GetMaterials();
+    for (const SubMesh& part : mesh->GetSubMeshes()) {
+        Material* m = part.MaterialSlot < materials.size() ? materials[part.MaterialSlot].get() : nullptr;
+        AddItem(mesh.get(), m, transform, tint, bounds, part.FirstIndex, part.IndexCount);
+    }
 }
 
 void Renderer::EndFrame() {
     if (!m_Initialized) return;
     const u32 drawsBefore = m_Device->FrameDrawCalls;
 
-    // Group by material, then mesh: identical neighbours become instanced batches.
+    // Group by pipeline (one- / two-sided), material, mesh and part:
+    // identical neighbours become instanced batches.
     std::sort(m_DrawList.begin(), m_DrawList.end(), [](const DrawItem& a, const DrawItem& b) {
-        return a.MaterialPtr != b.MaterialPtr ? a.MaterialPtr < b.MaterialPtr : a.MeshPtr < b.MeshPtr;
+        const bool ta = a.MaterialPtr && a.MaterialPtr->DoubleSided, tb = b.MaterialPtr && b.MaterialPtr->DoubleSided;
+        if (ta != tb) return tb;
+        if (a.MaterialPtr != b.MaterialPtr) return a.MaterialPtr < b.MaterialPtr;
+        if (a.MeshPtr != b.MeshPtr) return a.MeshPtr < b.MeshPtr;
+        return a.FirstIndex < b.FirstIndex;
     });
 
     // Keep the point lights closest to the camera (relative to their range).
@@ -301,10 +362,11 @@ RHI::BufferView Renderer::BuildBatches(const std::vector<const DrawItem*>& items
     m_InstanceData.clear();
     m_InstanceData.reserve(items.size());
     for (const DrawItem* item : items) {
-        if (!out.empty() && out.back().MeshPtr == item->MeshPtr && out.back().MaterialPtr == item->MaterialPtr)
+        if (!out.empty() && out.back().MeshPtr == item->MeshPtr && out.back().MaterialPtr == item->MaterialPtr &&
+            out.back().FirstIndex == item->FirstIndex && out.back().IndexCount == item->IndexCount)
             ++out.back().Count;
         else
-            out.push_back({item->MeshPtr, item->MaterialPtr, m_InstanceData.size(), 1});
+            out.push_back({item->MeshPtr, item->MaterialPtr, m_InstanceData.size(), 1, item->FirstIndex, item->IndexCount});
         const Mat4& m = item->Transform;   // column-major: (row r, col c) = m[c * 4 + r]
         m_InstanceData.push_back({Vec4(m(0, 0), m(0, 1), m(0, 2), m(0, 3)),
                                   Vec4(m(1, 0), m(1, 1), m(1, 2), m(1, 3)),
@@ -347,7 +409,6 @@ void Renderer::ShadowPass(ShadowCascades& out) {
     RHI::ClearValues clear;
     clear.Depth = true;
     m_Device->BeginPass(m_ShadowMap.RT, clear);
-    m_Device->SetPipeline(m_P.Shadow);
     float prev = 0.0f;
     for (int c = 0; c < count; ++c) {
         const float n = prev, f = splits[c];
@@ -379,7 +440,7 @@ void Renderer::ShadowPass(ShadowCascades& out) {
 
         const Frustum lightFrustum(lightSpace);
         m_Casters.clear();
-        for (const DrawItem& item : m_DrawList) {
+        for (const DrawItem& item : m_DrawList) {   // translucent surfaces cast no shadows
             if (item.MaterialPtr && (!item.MaterialPtr->CastShadows || item.MaterialPtr->Unlit)) continue;
             if (!lightFrustum.Intersects(item.WorldBounds)) continue;
             // Tiny objects don't need far cascades.
@@ -390,11 +451,23 @@ void Renderer::ShadowPass(ShadowCascades& out) {
         const RHI::BufferView instances = BuildBatches(m_Casters, m_Batches);
         m_Device->SetViewport((i32)((c % 2) * res), (i32)((c < 2 ? 0 : 1) * res), res, res);
         ShaderTypes::MatrixOnly cb{lightSpace};
-        m_Device->SetConstants(0, &cb, sizeof(cb));
+        int masked = -1;   // pipeline state: masked materials sample the albedo alpha
+        const Material* bound = nullptr;
         for (const Batch& b : m_Batches) {
+            const bool cut = b.MaterialPtr && b.MaterialPtr->IsMasked();
+            if ((int)cut != masked) {
+                masked = (int)cut;
+                m_Device->SetPipeline(cut ? m_P.ShadowMasked : m_P.Shadow);
+                m_Device->SetConstants(0, &cb, sizeof(cb));
+                bound = nullptr;
+            }
+            if (cut && b.MaterialPtr != bound) {
+                bound = b.MaterialPtr;
+                BindMaterial(*bound);
+            }
             b.MeshPtr->Bind(*m_Device);
             m_Device->SetVertexBuffer(1, {instances.Buffer, instances.Offset + b.First * sizeof(InstanceData), sizeof(InstanceData)});
-            m_Device->DrawIndexed(b.MeshPtr->GetIndexCount(), b.Count);
+            m_Device->DrawIndexed(b.IndexCount, b.Count, b.FirstIndex);
         }
     }
     m_Device->EndPass();
@@ -468,34 +541,93 @@ void Renderer::MainPass(const ShadowCascades& shadow, bool shadows) {
     clear.Rgba[1] = m_Env.SkyHorizon.y;
     clear.Rgba[2] = m_Env.SkyHorizon.z;
     m_Device->BeginPass(m_HDR.RT, clear);
-    m_Device->SetPipeline(m_P.Lit);
-    m_Device->SetConstants(0, &pass, sizeof(pass));
-    m_Device->SetTexture(1, m_ShadowMap.Depth, RHI::Sampler::ShadowCompare);   // always a depth texture
-
     static const Material s_DefaultMaterial;
+    int twoSided = -1;
     const Material* bound = nullptr;
     for (const Batch& b : m_Batches) {
         const Material* mat = b.MaterialPtr ? b.MaterialPtr : &s_DefaultMaterial;
+        if ((int)mat->DoubleSided != twoSided) {   // the list is sorted one-sided first
+            twoSided = (int)mat->DoubleSided;
+            m_Device->SetPipeline(twoSided ? m_P.LitTwoSided : m_P.Lit);
+            m_Device->SetConstants(0, &pass, sizeof(pass));
+            m_Device->SetTexture(1, m_ShadowMap.Depth, RHI::Sampler::ShadowCompare);   // always a depth texture
+            bound = nullptr;
+        }
         if (mat != bound) {
             bound = mat;
-            ShaderTypes::Material m;
-            m.Albedo = mat->Albedo;
-            m.EmissiveMetallic = Vec4(mat->Emissive, mat->Metallic);
-            m.Params = Vec4(mat->Roughness, mat->Unlit ? 1.0f : 0.0f, mat->Tiling.x, mat->Tiling.y);
-            m_Device->SetConstants(1, &m, sizeof(m));
-            const Texture2D* tex = mat->AlbedoMap ? mat->AlbedoMap.get() : m_White.get();
-            m_Device->SetTexture(0, tex->GetHandle(), tex->GetSampler());
+            BindMaterial(*mat);
         }
         b.MeshPtr->Bind(*m_Device);
         m_Device->SetVertexBuffer(1, {instances.Buffer, instances.Offset + b.First * sizeof(InstanceData), sizeof(InstanceData)});
-        m_Device->DrawIndexed(b.MeshPtr->GetIndexCount(), b.Count);
+        m_Device->DrawIndexed(b.IndexCount, b.Count, b.FirstIndex);
         m_Stats.Instances += b.Count;
-        m_Stats.Triangles += b.MeshPtr->GetIndexCount() / 3 * b.Count;
+        m_Stats.Triangles += b.IndexCount / 3 * b.Count;
     }
 
     SkyPass();
+    TranslucentPass(pass, frustum);
     LinePass();
     m_Device->EndPass();
+}
+
+// Material constants + every map (missing maps get neutral defaults, so the
+// shader never branches on texture presence except for normal mapping).
+void Renderer::BindMaterial(const Material& mat) {
+    ShaderTypes::Material m;
+    m.Albedo = mat.Albedo;
+    m.EmissiveMetallic = Vec4(mat.Emissive, mat.Metallic);
+    m.Params = Vec4(mat.Roughness, mat.Unlit ? 1.0f : 0.0f, mat.Tiling.x, mat.Tiling.y);
+    m.Maps = Vec4(mat.NormalMap ? mat.NormalScale : 0.0f, mat.OcclusionMap ? Clamp(mat.OcclusionStrength, 0.0f, 1.0f) : 0.0f,
+                  mat.IsMasked() ? std::max(mat.AlphaCutoff, 1e-3f) : 0.0f, mat.DoubleSided ? 1.0f : 0.0f);
+    m_Device->SetConstants(1, &m, sizeof(m));
+    auto bind = [&](u32 slot, const Ref<Texture2D>& map, const Ref<Texture2D>& fallback) {
+        const Texture2D* t = map ? map.get() : fallback.get();
+        m_Device->SetTexture(slot, t->GetHandle(), t->GetSampler());
+    };
+    bind(0, mat.AlbedoMap, m_White);
+    bind(2, mat.NormalMap, m_FlatNormal);
+    bind(3, mat.MetallicRoughnessMap, m_White);
+    bind(4, mat.OcclusionMap, m_White);
+    bind(5, mat.EmissiveMap, m_White);
+}
+
+// Alpha-blended surfaces: after the opaque scene and the sky, sorted back to
+// front, depth tested but not written. Each object is its own draw (sorting
+// by distance breaks instancing, but translucent objects are few).
+void Renderer::TranslucentPass(const ShaderTypes::LitPass& pass, const Frustum& frustum) {
+    if (m_Translucent.empty()) return;
+    const Vec3 eye = m_Camera.Position;
+    m_Visible.clear();
+    for (DrawItem& item : m_Translucent) {
+        if (!frustum.Intersects(item.WorldBounds)) { ++m_Stats.Culled; continue; }
+        item.Depth = LengthSq(item.WorldBounds.Center() - eye);
+        m_Visible.push_back(&item);
+    }
+    if (m_Visible.empty()) return;
+    std::sort(m_Visible.begin(), m_Visible.end(), [](const DrawItem* a, const DrawItem* b) { return a->Depth > b->Depth; });
+    // Batches here keep the sorted order: only neighbours that match merge.
+    const RHI::BufferView instances = BuildBatches(m_Visible, m_Batches);
+    int twoSided = -1;
+    const Material* bound = nullptr;
+    for (const Batch& b : m_Batches) {
+        const Material& mat = *b.MaterialPtr;
+        if ((int)mat.DoubleSided != twoSided) {
+            twoSided = (int)mat.DoubleSided;
+            m_Device->SetPipeline(twoSided ? m_P.TranslucentTwoSided : m_P.Translucent);
+            m_Device->SetConstants(0, &pass, sizeof(pass));
+            m_Device->SetTexture(1, m_ShadowMap.Depth, RHI::Sampler::ShadowCompare);
+            bound = nullptr;
+        }
+        if (&mat != bound) {
+            bound = &mat;
+            BindMaterial(mat);
+        }
+        b.MeshPtr->Bind(*m_Device);
+        m_Device->SetVertexBuffer(1, {instances.Buffer, instances.Offset + b.First * sizeof(InstanceData), sizeof(InstanceData)});
+        m_Device->DrawIndexed(b.IndexCount, b.Count, b.FirstIndex);
+        m_Stats.Instances += b.Count;
+        m_Stats.Triangles += b.IndexCount / 3 * b.Count;
+    }
 }
 
 void Renderer::SkyPass() {
@@ -581,6 +713,42 @@ void Renderer::BloomPass() {
     }
 }
 
+// Eye adaptation: meter the scene (log2 luminance, 64x64 -> 8x8 -> 1 with
+// center weighting) and move last frame's value toward it, frame-rate
+// independently. Everything stays on the GPU: no read-back stalls.
+void Renderer::ExposurePass() {
+    using Clock = std::chrono::steady_clock;
+    const double now = std::chrono::duration<double>(Clock::now().time_since_epoch()).count();
+    const float dt = m_LastFrameTime > 0.0 ? (float)Clamp(now - m_LastFrameTime, 0.0, 0.25) : 0.0f;
+    m_LastFrameTime = now;
+
+    ShaderTypes::Luminance cb{Vec4(0.0f, 0.0f, 1.0f / 256.0f, 1.0f / 256.0f)};   // 4x4 taps per 64x64 texel
+    m_Device->BeginPass(m_Lum.RT);
+    m_Device->SetPipeline(m_P.LumDown);
+    m_Device->SetConstants(0, &cb, sizeof(cb));
+    m_Device->SetTexture(0, m_Resolve.Color, RHI::Sampler::LinearClamp);
+    m_Device->Draw(3);
+    m_Device->EndPass();
+
+    m_Device->BeginPass(m_LumSmall.RT);
+    m_Device->SetPipeline(m_P.LumAverage);
+    m_Device->SetTexture(0, m_Lum.Color, RHI::Sampler::PointClamp);
+    m_Device->Draw(3);
+    m_Device->EndPass();
+
+    const u32 prev = m_AdaptIndex;
+    m_AdaptIndex ^= 1u;
+    cb.Params.x = m_AdaptValid ? 1.0f - std::exp(-dt * std::max(m_Settings.AutoExposureSpeed, 0.01f)) : 1.0f;
+    m_Device->BeginPass(m_Adapted[m_AdaptIndex].RT);
+    m_Device->SetPipeline(m_P.LumAdapt);
+    m_Device->SetConstants(0, &cb, sizeof(cb));
+    m_Device->SetTexture(0, m_LumSmall.Color, RHI::Sampler::PointClamp);
+    m_Device->SetTexture(1, m_Adapted[prev].Color, RHI::Sampler::PointClamp);
+    m_Device->Draw(3);
+    m_Device->EndPass();
+    m_AdaptValid = true;
+}
+
 void Renderer::PostPass() {
     // Resolve MSAA -> single-sample HDR color + depth textures.
     m_Device->Resolve(m_HDR.RT, m_Resolve.RT);
@@ -589,6 +757,8 @@ void Renderer::PostPass() {
     if (gs.AmbientOcclusion) SSAOPass();
     const bool bloom = gs.Bloom && gs.BloomIntensity > 0.0f;
     if (bloom) BloomPass();
+    if (gs.AutoExposure) ExposurePass();
+    else m_AdaptValid = false;   // re-enabling adapts instantly
 
     const bool fxaa = gs.FXAA();
     const bool upscale = m_RenderWidth != m_Width || m_RenderHeight != m_Height;
@@ -603,7 +773,12 @@ void Renderer::PostPass() {
     c.B = Vec4(gs.Temperature, gs.Gamma, gs.Vignette, gs.FilmGrain);
     c.C = Vec4(gs.ChromaticAberration, bloom ? gs.BloomIntensity : 0.0f, gs.AmbientOcclusion ? gs.AOIntensity : 0.0f,
                gs.MotionBlur && m_HasPrevFrame ? gs.MotionBlurStrength : 0.0f);
-    c.D = Vec4(m_Time, 0, 0, 0);
+    // Auto exposure: the metered average (log2 luminance) is brought to the
+    // key value. 0.32 keeps a daylight scene where manual exposure 1.0 puts
+    // it; the metering range limits adaptation to about 5x brighter (night
+    // stays night-like) and 18x darker. Compensation is in EV (stops).
+    c.D = Vec4(m_Time, gs.AutoExposure ? 1.0f : 0.0f, 0.32f * std::exp2(gs.ExposureCompensation), 0.0f);
+    c.E = Vec4(-4.0f, 2.5f, 0.0f, 0.0f);
     BeginOutputPass(fxaa || upscale || sharpen ? m_LDR[0].RT : RHI::RenderTargetHandle{});
     m_Device->SetPipeline(m_P.Composite);
     m_Device->SetConstants(0, &c, sizeof(c));
@@ -611,6 +786,7 @@ void Renderer::PostPass() {
     m_Device->SetTexture(1, m_Resolve.Depth, RHI::Sampler::PointClamp);
     m_Device->SetTexture(2, gs.AmbientOcclusion ? m_AOBlur.Color : m_White->GetHandle(), RHI::Sampler::LinearClamp);
     m_Device->SetTexture(3, bloom ? m_BloomMips[0].Color : m_Black->GetHandle(), RHI::Sampler::LinearClamp);
+    m_Device->SetTexture(4, gs.AutoExposure ? m_Adapted[m_AdaptIndex].Color : m_Black->GetHandle(), RHI::Sampler::PointClamp);
     m_Device->Draw(3);
     m_Device->EndPass();
 

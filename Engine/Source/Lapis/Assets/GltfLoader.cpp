@@ -179,6 +179,23 @@ private:
 // =============================================================================
 u32 ReadU32(const unsigned char* d) { return (u32)d[0] | ((u32)d[1] << 8) | ((u32)d[2] << 16) | ((u32)d[3] << 24); }
 
+std::string PercentDecode(const std::string& uri) {
+    std::string decoded;
+    decoded.reserve(uri.size());
+    for (size_t k = 0; k < uri.size(); ++k) {
+        const int hi = k + 2 < uri.size() && uri[k] == '%' ? HexDigit(uri[k + 1]) : -1;
+        const int lo = hi >= 0 ? HexDigit(uri[k + 2]) : -1;
+        if (lo >= 0) { decoded += (char)(hi * 16 + lo); k += 2; }
+        else decoded += uri[k];
+    }
+    return decoded;
+}
+
+// Only files next to (or below) the model: no absolute paths, no URI schemes.
+bool IsLocalRelative(const std::string& path) {
+    return path.find("://") == std::string::npos && path.rfind("data:", 0) != 0 && !std::filesystem::path(path).has_root_path();
+}
+
 std::vector<unsigned char> DecodeBase64(std::string_view s) {
     std::vector<unsigned char> out;
     out.reserve(s.size() / 4 * 3 + 3);
@@ -266,10 +283,21 @@ int ComponentSize(int type) { return type == 5126 || type == 5125 ? 4 : type == 
 // =============================================================================
 // loader
 // =============================================================================
-std::optional<MeshData> Parse(const std::vector<unsigned char>& data, const std::string& baseDir, Info* info) {
+bool MaterialInfo::SameSurface(const MaterialInfo& o) const {
+    return Roughness == o.Roughness && Metallic == o.Metallic && Emissive.x == o.Emissive.x && Emissive.y == o.Emissive.y &&
+           Emissive.z == o.Emissive.z && NormalScale == o.NormalScale && OcclusionStrength == o.OcclusionStrength &&
+           AlphaCutoff == o.AlphaCutoff && Alpha == o.Alpha && DoubleSided == o.DoubleSided && Unlit == o.Unlit &&
+           BaseColor == o.BaseColor && MetallicRoughness == o.MetallicRoughness && Normal == o.Normal &&
+           Occlusion == o.Occlusion && EmissiveMap == o.EmissiveMap;
+}
+
+std::optional<Model> ParseModel(const std::vector<unsigned char>& data, const std::string& baseDir, Info* info) {
     Info local;
     Info& inf = info ? *info : local;
-    auto fail = [&](const std::string& msg) -> std::optional<MeshData> { inf.Error = msg; return std::nullopt; };
+    auto fail = [&](const std::string& msg) -> std::optional<Model> { inf.Error = msg; return std::nullopt; };
+    auto warn = [&](const std::string& msg) {
+        if (std::find(inf.Warnings.begin(), inf.Warnings.end(), msg) == inf.Warnings.end()) inf.Warnings.push_back(msg);
+    };
 
     // ---- container ----
     const char* jsonBegin = nullptr;
@@ -297,6 +325,15 @@ std::optional<MeshData> Parse(const std::vector<unsigned char>& data, const std:
     JsonParser parser(jsonBegin, jsonEnd);
     if (!parser.Parse(doc)) return fail("invalid glTF JSON: " + parser.Error);
     if (doc["asset"]["version"].S.empty() || doc["asset"]["version"].S[0] != '2') return fail("only glTF 2.0 is supported");
+    for (size_t i = 0; i < doc["extensionsRequired"].Size(); ++i) {
+        const std::string& ext = doc["extensionsRequired"][i].S;
+        if (ext == "KHR_draco_mesh_compression" || ext == "EXT_meshopt_compression")
+            return fail(ext + " is not supported: export the model without mesh compression");
+        if (ext != "KHR_materials_unlit" && ext != "KHR_materials_emissive_strength" && ext != "KHR_mesh_quantization" &&
+            ext != "KHR_texture_transform")
+            warn("required extension " + ext + " is not supported");
+    }
+    if (doc["skins"].Size() > 0 || doc["animations"].Size() > 0) warn("skins and animations are not imported yet (static pose)");
 
     // ---- buffers ----
     for (size_t i = 0; i < doc["buffers"].Size(); ++i) {
@@ -311,18 +348,8 @@ std::optional<MeshData> Parse(const std::vector<unsigned char>& data, const std:
             if (comma == std::string::npos) return fail("bad data URI");
             bytes = DecodeBase64(std::string_view(uri).substr(comma + 1));
         } else {
-            // Percent-decode (%20 etc.).
-            std::string decoded;
-            decoded.reserve(uri.size());
-            for (size_t k = 0; k < uri.size(); ++k) {
-                const int hi = k + 2 < uri.size() && uri[k] == '%' ? HexDigit(uri[k + 1]) : -1;
-                const int lo = hi >= 0 ? HexDigit(uri[k + 2]) : -1;
-                if (lo >= 0) { decoded += (char)(hi * 16 + lo); k += 2; }
-                else decoded += uri[k];
-            }
-            // Only files next to the model: no absolute paths or other URI schemes.
-            if (decoded.find("://") != std::string::npos || std::filesystem::path(decoded).has_root_path())
-                return fail("unsupported buffer URI " + decoded);
+            const std::string decoded = PercentDecode(uri);
+            if (!IsLocalRelative(decoded)) return fail("unsupported buffer URI " + decoded);
             auto file = FileSystem::ReadBinary((std::filesystem::path(baseDir) / decoded).string());
             if (!file) return fail("cannot read buffer " + decoded);
             bytes = std::move(*file);
@@ -368,23 +395,128 @@ std::optional<MeshData> Parse(const std::vector<unsigned char>& data, const std:
         return true;
     };
 
-    // ---- materials: base color factor (+ roughness / metallic averages) ----
-    struct Mat { Vec4 Color{1.0f}; float Roughness = 1.0f, Metallic = 1.0f; };
-    std::vector<Mat> materials;
+    Model model;
+
+    // ---- images: embedded (buffer view / data URI) or files next to the model ----
+    for (size_t i = 0; i < doc["images"].Size(); ++i) {
+        const Json& im = doc["images"][i];
+        ImageInfo image;
+        image.Name = im["name"].S;
+        const std::string& uri = im["uri"].S;
+        if (uri.rfind("data:", 0) == 0) {
+            const size_t comma = uri.find(',');
+            if (comma != std::string::npos) image.Data = DecodeBase64(std::string_view(uri).substr(comma + 1));
+        } else if (!uri.empty()) {
+            const std::string decoded = PercentDecode(uri);
+            if (IsLocalRelative(decoded)) image.Uri = decoded;
+            else warn("image URI " + decoded + " is not a file next to the model");
+        } else if (im.Has("bufferView")) {
+            const Json& view = doc["bufferViews"][(size_t)std::max(im["bufferView"].Int(), 0)];
+            const int buffer = view["buffer"].Int();
+            size_t offset = 0, length = 0;
+            if (im["bufferView"].Int() >= 0 && buffer >= 0 && buffer < (int)buffers.size() && view["byteOffset"].ToSize(offset) &&
+                view["byteLength"].ToSize(length) && offset <= buffers[(size_t)buffer].size() &&
+                length <= buffers[(size_t)buffer].size() - offset) {
+                const unsigned char* b = buffers[(size_t)buffer].data() + offset;
+                image.Data.assign(b, b + length);
+            } else {
+                warn("image " + std::to_string(i) + " has an invalid buffer view");
+            }
+        }
+        model.Images.push_back(std::move(image));
+    }
+    inf.Images = model.Images.size();
+
+    // ---- textures: image + sampler (wrap / filter) ----
+    auto textureRef = [&](const Json& ti) {
+        TextureRef ref;
+        if (ti.T != Json::Type::Object) return ref;
+        const int t = ti["index"].Int();
+        if (t < 0 || t >= (int)doc["textures"].Size()) return ref;
+        const Json& tex = doc["textures"][(size_t)t];
+        const int image = tex["source"].Int();
+        if (image < 0 || image >= (int)model.Images.size()) {   // e.g. KTX2 / WebP only (KHR_texture_basisu, EXT_texture_webp)
+            warn("texture " + std::to_string(t) + " has no PNG / JPEG source");
+            return ref;
+        }
+        ref.Image = image;
+        if (ti["texCoord"].Int(0) != 0) warn("only the first UV set (TEXCOORD_0) is used");
+        if (ti["extensions"].Has("KHR_texture_transform")) warn("KHR_texture_transform is ignored");
+        const int sampler = tex["sampler"].Int();
+        if (sampler >= 0 && sampler < (int)doc["samplers"].Size()) {
+            const Json& smp = doc["samplers"][(size_t)sampler];
+            const int wrap = smp["wrapS"].Int(10497);
+            ref.Wrap = wrap == 33071 ? TextureWrap::Clamp : wrap == 33648 ? TextureWrap::Mirror : TextureWrap::Repeat;
+            const int mag = smp["magFilter"].Int(9729), min = smp["minFilter"].Int(9987);
+            if (mag == 9728) ref.Filter = TextureFilter::Nearest;                          // pixel art
+            else if (min == 9728 || min == 9729) ref.Filter = TextureFilter::Linear;       // no mipmaps
+        }
+        return ref;
+    };
+    auto finite = [](double v, double lo, double hi, double def) { return v >= lo && v <= hi ? (float)v : (float)def; };   // NaN -> def
+
+    // ---- materials ----
+    struct Source { Vec4 Color{1.0f}; MaterialInfo Info; };
+    std::vector<Source> sources;
     for (size_t i = 0; i < doc["materials"].Size(); ++i) {
         const Json& m = doc["materials"][i];
         const Json& pbr = m["pbrMetallicRoughness"];
-        Mat mat;
+        Source src;
         if (pbr["baseColorFactor"].Size() == 4)
-            for (int c = 0; c < 4; ++c) mat.Color[c] = (float)pbr["baseColorFactor"][(size_t)c].Num(1);
-        mat.Roughness = (float)pbr["roughnessFactor"].Num(1.0);
-        mat.Metallic = (float)pbr["metallicFactor"].Num(1.0);
-        materials.push_back(mat);
+            for (int c = 0; c < 4; ++c) src.Color[c] = finite(pbr["baseColorFactor"][(size_t)c].Num(1), 0.0, 1.0, 1.0);
+        MaterialInfo& mi = src.Info;
+        mi.Name = m["name"].S.empty() ? "Material " + std::to_string(i) : m["name"].S;
+        mi.Roughness = finite(pbr["roughnessFactor"].Num(1.0), 0.0, 1.0, 1.0);
+        mi.Metallic = finite(pbr["metallicFactor"].Num(1.0), 0.0, 1.0, 1.0);
+        mi.BaseColor = textureRef(pbr["baseColorTexture"]);
+        mi.MetallicRoughness = textureRef(pbr["metallicRoughnessTexture"]);
+        mi.Normal = textureRef(m["normalTexture"]);
+        mi.NormalScale = finite(m["normalTexture"]["scale"].Num(1.0), -16.0, 16.0, 1.0);
+        mi.Occlusion = textureRef(m["occlusionTexture"]);
+        mi.OcclusionStrength = finite(m["occlusionTexture"]["strength"].Num(1.0), 0.0, 1.0, 1.0);
+        mi.EmissiveMap = textureRef(m["emissiveTexture"]);
+        const float strength = finite(m["extensions"]["KHR_materials_emissive_strength"]["emissiveStrength"].Num(1.0), 0.0, 1e6, 1.0);
+        if (m["emissiveFactor"].Size() == 3)
+            for (int c = 0; c < 3; ++c) mi.Emissive[c] = finite(m["emissiveFactor"][(size_t)c].Num(0), 0.0, 1.0, 0.0) * strength;
+        const std::string& mode = m["alphaMode"].S;
+        mi.Alpha = mode == "MASK" ? AlphaMode::Masked : mode == "BLEND" ? AlphaMode::Translucent : AlphaMode::Opaque;
+        mi.AlphaCutoff = finite(m["alphaCutoff"].Num(0.5), 0.0, 1.0, 0.5);
+        mi.DoubleSided = m["doubleSided"].B;
+        mi.Unlit = m["extensions"].Has("KHR_materials_unlit");
+        sources.push_back(std::move(src));
     }
-    inf.Materials = materials.size();
+    inf.Materials = sources.size();
+
+    // Material slots: glTF materials with the same surface (all but the base
+    // color, which goes into the vertex colors) share one slot / SubMesh.
+    std::vector<int> slotOf(sources.size(), -1);
+    int defaultSlot = -1;
+    auto addSlot = [&](const MaterialInfo& mi) {
+        for (size_t k = 0; k < model.Materials.size(); ++k)
+            if (model.Materials[k].SameSurface(mi)) return (int)k;
+        model.Materials.push_back(mi);
+        return (int)model.Materials.size() - 1;
+    };
+    auto slotFor = [&](int material) {
+        if (material < 0 || material >= (int)sources.size()) {
+            if (defaultSlot < 0) {   // primitives without a material: the engine's default surface
+                MaterialInfo d;
+                d.Name = "Default";
+                d.Roughness = 0.5f;
+                d.Metallic = 0.0f;
+                defaultSlot = addSlot(d);
+            }
+            return defaultSlot;
+        }
+        if (slotOf[(size_t)material] < 0) slotOf[(size_t)material] = addSlot(sources[(size_t)material].Info);
+        return slotOf[(size_t)material];
+    };
 
     // ---- walk the scene graph ----
-    MeshData out;
+    MeshData& out = model.Mesh;
+    std::vector<std::vector<u32>> slotIndices;
+    std::vector<u8> needsNormal;   // per vertex: the primitive had no NORMAL attribute
+    size_t totalIndices = 0;
     double roughSum = 0.0, metalSum = 0.0, weight = 0.0;
     bool anyNormalsMissing = false;
     auto emitMesh = [&](int meshIndex, const Mat4& world) -> bool {
@@ -408,11 +540,14 @@ std::optional<MeshData> Parse(const std::vector<unsigned char>& data, const std:
             const bool hasUV = attrs.Has("TEXCOORD_0") && accessor(attrs["TEXCOORD_0"].Int(), uv) && uv.Count == pos.Count && uv.Components == 2;
             const bool hasC = attrs.Has("COLOR_0") && accessor(attrs["COLOR_0"].Int(), col) && col.Count == pos.Count &&
                               (col.Components == 3 || col.Components == 4);
-            Mat material;
-            if (prim.Has("material") && prim["material"].Int() >= 0 && prim["material"].Int() < (int)materials.size())
-                material = materials[(size_t)prim["material"].Int()];
+            const int materialIndex = prim.Has("material") ? prim["material"].Int() : -1;
+            const int slot = slotFor(materialIndex);
+            if ((size_t)slot >= slotIndices.size()) slotIndices.resize((size_t)slot + 1);
+            const bool known = materialIndex >= 0 && materialIndex < (int)sources.size();
+            const Vec4 color = known ? sources[(size_t)materialIndex].Color : Vec4(1.0f);
+            const MaterialInfo& surface = model.Materials[(size_t)slot];
             // Linear base color -> sRGB (vertex colors are sRGB like Material::Albedo).
-            Vec4 base = material.Color;
+            Vec4 base = color;
             for (int c = 0; c < 3; ++c) base[c] = std::pow(std::max(base[c], 0.0f), 1.0f / 2.2f);
 
             const u32 first = (u32)out.Vertices.size();
@@ -422,7 +557,8 @@ std::optional<MeshData> Parse(const std::vector<unsigned char>& data, const std:
                 Vertex vert;
                 vert.Position = world.TransformPoint({pos.Get(v, 0), pos.Get(v, 1), pos.Get(v, 2)});
                 vert.Normal = hasN ? Normalize(normalMat.TransformDirection({nrm.Get(v, 0), nrm.Get(v, 1), nrm.Get(v, 2)})) : Vec3(0, 1, 0);
-                vert.UV = hasUV ? Vec2(uv.Get(v, 0), uv.Get(v, 1)) : Vec2(0.0f);
+                // glTF's UV origin is the image's top-left; Lapis images are stored bottom-up.
+                vert.UV = hasUV ? Vec2(uv.Get(v, 0), 1.0f - uv.Get(v, 1)) : Vec2(0.0f);
                 Vec4 c = base;
                 if (hasC) {
                     Vec4 vc(col.Get(v, 0), col.Get(v, 1), col.Get(v, 2), col.Components == 4 ? col.Get(v, 3) : 1.0f);
@@ -432,28 +568,31 @@ std::optional<MeshData> Parse(const std::vector<unsigned char>& data, const std:
                 vert.Color = PackColor(c);
                 out.Vertices.push_back(vert);
             }
-            const size_t start = out.Indices.size();
+            needsNormal.resize(out.Vertices.size(), hasN ? 0 : 1);
+            std::vector<u32>& dst = slotIndices[(size_t)slot];
+            const size_t start = dst.size();
             if (prim.Has("indices")) {
                 if (!accessor(prim["indices"].Int(), idx) || idx.Components != 1) return false;
-                if (idx.Count > MaxIndices - out.Indices.size()) return false;
-                out.Indices.reserve(out.Indices.size() + idx.Count - idx.Count % 3);
+                if (idx.Count > MaxIndices - totalIndices) return false;
+                dst.reserve(dst.size() + idx.Count - idx.Count % 3);
                 for (size_t k = 0; k + 2 < idx.Count; k += 3) {
                     u32 a = idx.Index(k), b = idx.Index(k + 1), c = idx.Index(k + 2);
                     if (a >= pos.Count || b >= pos.Count || c >= pos.Count) return false;
                     if (flip) std::swap(b, c);
-                    out.Indices.insert(out.Indices.end(), {first + a, first + b, first + c});
+                    dst.insert(dst.end(), {first + a, first + b, first + c});
                 }
             } else {
-                if (pos.Count > MaxIndices - out.Indices.size()) return false;
+                if (pos.Count > MaxIndices - totalIndices) return false;
                 for (u32 k = 0; k + 2 < (u32)pos.Count; k += 3) {
-                    if (flip) out.Indices.insert(out.Indices.end(), {first + k, first + k + 2, first + k + 1});
-                    else out.Indices.insert(out.Indices.end(), {first + k, first + k + 1, first + k + 2});
+                    if (flip) dst.insert(dst.end(), {first + k, first + k + 2, first + k + 1});
+                    else dst.insert(dst.end(), {first + k, first + k + 1, first + k + 2});
                 }
             }
+            totalIndices += dst.size() - start;
             if (!hasN) anyNormalsMissing = true;
-            const double w = (double)(out.Indices.size() - start) + 1.0;
-            roughSum += material.Roughness * w;
-            metalSum += material.Metallic * w;
+            const double w = (double)(dst.size() - start) + 1.0;
+            roughSum += surface.Roughness * w;
+            metalSum += surface.Metallic * w;
             weight += w;
             ++inf.Primitives;
         }
@@ -488,13 +627,38 @@ std::optional<MeshData> Parse(const std::vector<unsigned char>& data, const std:
         for (size_t m = 0; m < doc["meshes"].Size(); ++m)
             if (!emitMesh((int)m, Mat4::Identity())) return fail("bad mesh data");
 
+    // One index range per material slot.
+    out.Indices.reserve(totalIndices);
+    for (size_t slot = 0; slot < slotIndices.size(); ++slot) {
+        if (slotIndices[slot].empty()) continue;
+        out.SubMeshes.push_back({(u32)out.Indices.size(), (u32)slotIndices[slot].size(), (u32)slot});
+        out.Indices.insert(out.Indices.end(), slotIndices[slot].begin(), slotIndices[slot].end());
+    }
     if (out.Vertices.empty() || out.Indices.empty()) return fail("the file contains no triangle meshes");
-    if (anyNormalsMissing) out.RecalculateNormals();
+
+    // Smooth normals only where the file had none (other primitives keep theirs).
+    if (anyNormalsMissing) {
+        std::vector<Vec3> sum(out.Vertices.size(), Vec3(0.0f));
+        for (size_t i = 0; i + 2 < out.Indices.size(); i += 3) {
+            const u32 a = out.Indices[i], b = out.Indices[i + 1], c = out.Indices[i + 2];
+            if (!needsNormal[a] && !needsNormal[b] && !needsNormal[c]) continue;
+            const Vec3 n = Cross(out.Vertices[b].Position - out.Vertices[a].Position, out.Vertices[c].Position - out.Vertices[a].Position);
+            sum[a] += n; sum[b] += n; sum[c] += n;
+        }
+        for (size_t v = 0; v < out.Vertices.size(); ++v)
+            if (needsNormal[v]) out.Vertices[v].Normal = LengthSq(sum[v]) > 0.0f ? Normalize(sum[v]) : Vec3(0, 1, 0);
+    }
     if (weight > 0.0) { inf.Roughness = (float)(roughSum / weight); inf.Metallic = (float)(metalSum / weight); }
-    return out;
+    return model;
 }
 
-std::optional<MeshData> Load(const std::string& path, Info* info) {
+std::optional<MeshData> Parse(const std::vector<unsigned char>& data, const std::string& baseDir, Info* info) {
+    auto model = ParseModel(data, baseDir, info);
+    if (!model) return std::nullopt;
+    return std::move(model->Mesh);
+}
+
+std::optional<Model> LoadModel(const std::string& path, Info* info) {
     const auto data = FileSystem::ReadBinary(path);
     if (!data) {
         if (info) info->Error = "cannot open " + path;
@@ -502,9 +666,34 @@ std::optional<MeshData> Load(const std::string& path, Info* info) {
         return std::nullopt;
     }
     Info local;
-    auto mesh = Parse(*data, std::filesystem::path(path).parent_path().string(), info ? info : &local);
-    if (!mesh) LAPIS_ERROR("glTF: {}: {}", path, (info ? info : &local)->Error);
-    return mesh;
+    Info& inf = info ? *info : local;
+    auto model = ParseModel(*data, std::filesystem::path(path).parent_path().string(), &inf);
+    if (!model) LAPIS_ERROR("glTF: {}: {}", path, inf.Error);
+    for (const std::string& w : inf.Warnings) LAPIS_WARN("glTF: {}: {}", path, w);
+    return model;
+}
+
+std::vector<std::string> ExternalFiles(const std::string& path) {
+    std::vector<std::string> files;
+    const auto data = FileSystem::ReadBinary(path);
+    if (!data || data->empty() || (*data)[0] != '{') return files;
+    Json doc;
+    JsonParser parser((const char*)data->data(), (const char*)data->data() + data->size());
+    if (!parser.Parse(doc)) return files;
+    for (const char* list : {"buffers", "images"})
+        for (size_t i = 0; i < doc[list].Size(); ++i) {
+            const std::string& uri = doc[list][i]["uri"].S;
+            if (uri.empty() || uri.rfind("data:", 0) == 0) continue;
+            const std::string decoded = PercentDecode(uri);
+            if (IsLocalRelative(decoded) && std::find(files.begin(), files.end(), decoded) == files.end()) files.push_back(decoded);
+        }
+    return files;
+}
+
+std::optional<MeshData> Load(const std::string& path, Info* info) {
+    auto model = LoadModel(path, info);
+    if (!model) return std::nullopt;
+    return std::move(model->Mesh);
 }
 
 } // namespace Lapis::GltfLoader

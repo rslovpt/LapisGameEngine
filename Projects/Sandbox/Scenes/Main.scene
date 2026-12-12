@@ -57,3 +57,7 @@ Entity id=11 name="Trigger"
   MeshRenderer mesh="Cube" color=0.2,0.9,0.3,1 roughness=0.5 emissive=0.05,0.4,0.1 shadows=0
   Collider shape=Box trigger=1
   Script path="Scripts/ColorPad.luau"
+
+Entity id=12 name="MaterialShowcase"
+  Transform position=0,0,-9 rotation=0,0,0 scale=1,1,1
+  MeshRenderer mesh="Models/MaterialShowcase.glb" color=1,1,1,1

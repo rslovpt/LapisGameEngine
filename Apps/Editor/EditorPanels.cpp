@@ -150,11 +150,13 @@ void EditorApp::RefreshProjectFiles(bool force) {
         m_ModelNames.push_back(fs::path(m).stem().string());
         m_ModelIcons.push_back(Icon::MeshMono);
     }
-    m_TextureFiles = ProjectFiles("Textures", {".tga", ".bmp", ".png", ".jpg"});
+    m_TextureFiles = ProjectFiles("Textures", {".tga", ".bmp", ".png", ".jpg", ".jpeg"});
     m_MeshOptions = {"Cube", "Sphere", "Plane"};
     m_MeshOptions.insert(m_MeshOptions.end(), m_ModelFiles.begin(), m_ModelFiles.end());
     m_TextureOptions = {"None", "Checker", "White"};
     m_TextureOptions.insert(m_TextureOptions.end(), m_TextureFiles.begin(), m_TextureFiles.end());
+    m_NormalMapOptions = {"None"};
+    m_NormalMapOptions.insert(m_NormalMapOptions.end(), m_TextureFiles.begin(), m_TextureFiles.end());
     m_SceneFiles = ProjectFiles("Scenes", {".scene"});
     m_ScriptFiles = ProjectFiles("Scripts", {".luau", ".py"});
 
@@ -634,15 +636,57 @@ void EditorApp::DrawProperties(UIContext& ui, float x, float y, float w, float h
                 Vec3 c;
                 if (colorRow("Color", "tint", Vec3(mr->Tint.x, mr->Tint.y, mr->Tint.z), 1, c)) mr->Tint = {c.x, c.y, c.z, mr->Tint.w};
 
+                // A model with its own materials (glTF): show its slots; the
+                // checkbox switches to this object's own material instead.
+                const bool hasModelMaterials = mr->MeshAsset && mr->MeshAsset->HasMaterials();
+                bool b;
+                if (hasModelMaterials && boolRow("Model Materials", "meshmats", mr->UseMeshMaterials, b)) mr->UseMeshMaterials = b;
+                if (hasModelMaterials && mr->UseMeshMaterials) {
+                    const auto& slots = mr->MeshAsset->GetMaterials();
+                    for (size_t k = 0; k < slots.size(); ++k) {
+                        const std::string label = "Element " + std::to_string(k);
+                        if (!visible(label) && !visible(slots[k]->Name)) continue;
+                        rowBegin(label);
+                        const Material& m = *slots[k];
+                        std::string maps;
+                        auto add = [&](const char* n, bool on) { if (on) maps += maps.empty() ? n : std::string(" + ") + n; };
+                        add("Base", (bool)m.AlbedoMap);
+                        add("Normal", (bool)m.NormalMap);
+                        add("ORM", m.MetallicRoughnessMap || m.OcclusionMap);
+                        add("Emissive", (bool)m.EmissiveMap);
+                        const float ty = cy + (DetailRowH - r.LineHeight()) * 0.5f;
+                        const float nameW = r.TextWidth(m.Name.c_str());
+                        TextFit(r, vx + 2, ty, m.Name, st.Text, vw * 0.55f);
+                        std::string info = maps.empty() ? "no textures" : maps;
+                        if (m.Blend != AlphaMode::Opaque) info += std::string(", ") + AlphaModeName(m.Blend);
+                        if (m.DoubleSided) info += ", two-sided";
+                        TextFit(r, vx + std::min(nameW, vw * 0.55f) + 10, ty, info, st.TextDim, vw - std::min(nameW, vw * 0.55f) - 12);
+                        rowEnd();
+                    }
+                }
+
                 // Material edits get an own copy (materials are shared between objects with equal settings).
                 auto ownMaterial = [&] {
                     if (!mr->MaterialAsset) mr->MaterialAsset = CreateRef<Material>();
                     else mr->MaterialAsset = CreateRef<Material>(*mr->MaterialAsset);
                 };
-                if (mr->MaterialAsset) {
+                if (mr->MaterialAsset && !(hasModelMaterials && mr->UseMeshMaterials)) {
                     const Material& mat = *mr->MaterialAsset;
                     float f;
-                    if (floatRow("Roughness", "rough", mat.Roughness, 0.005f, "%.2f", 0.0f, 1.0f, f)) { ownMaterial(); mr->MaterialAsset->Roughness = f; }
+                    int mode = (int)mat.Blend;
+                    if (comboRow("Blend Mode", "blendmode", mode, {"Opaque", "Masked", "Translucent"}, mode)) {
+                        ownMaterial();
+                        mr->MaterialAsset->Blend = (AlphaMode)mode;
+                    }
+                    if (mr->MaterialAsset->Blend == AlphaMode::Translucent &&
+                        floatRow("Opacity", "opacity", mr->Tint.w, 0.005f, "%.2f", 0.0f, 1.0f, f))
+                        mr->Tint.w = f;
+                    if (mr->MaterialAsset->Blend == AlphaMode::Masked &&
+                        floatRow("Opacity Mask Clip", "cutoff", mr->MaterialAsset->AlphaCutoff, 0.005f, "%.2f", 0.0f, 1.0f, f)) {
+                        ownMaterial();
+                        mr->MaterialAsset->AlphaCutoff = f;
+                    }
+                    if (floatRow("Roughness", "rough", mr->MaterialAsset->Roughness, 0.005f, "%.2f", 0.0f, 1.0f, f)) { ownMaterial(); mr->MaterialAsset->Roughness = f; }
                     if (floatRow("Metallic", "metal", mr->MaterialAsset->Metallic, 0.005f, "%.2f", 0.0f, 1.0f, f)) { ownMaterial(); mr->MaterialAsset->Metallic = f; }
                     const std::string& cur = mr->MaterialAsset->AlbedoMap ? mr->MaterialAsset->AlbedoMap->GetPath() : m_TextureOptions[0];
                     int ti = 0;
@@ -651,7 +695,19 @@ void EditorApp::DrawProperties(UIContext& ui, float x, float y, float w, float h
                         ownMaterial();
                         mr->MaterialAsset->AlbedoMap = ti == 0 ? nullptr : scene.GetAssets().GetTexture(textures[ti]);
                     }
-                    if (mr->MaterialAsset->AlbedoMap && visible("Tiling")) {
+                    const std::string& curN = mr->MaterialAsset->NormalMap ? mr->MaterialAsset->NormalMap->GetPath() : m_NormalMapOptions[0];
+                    int ni = 0;
+                    const std::vector<std::string>& normals = OptionsWith(m_NormalMapOptions, curN.empty() ? m_NormalMapOptions[0] : curN, ni);
+                    if (comboRow("Normal Map", "prop_nrm", ni, normals, ni)) {
+                        ownMaterial();
+                        mr->MaterialAsset->NormalMap = ni == 0 ? nullptr : scene.GetAssets().GetTexture(normals[ni], false);
+                    }
+                    if (mr->MaterialAsset->NormalMap &&
+                        floatRow("Normal Strength", "nrmscale", mr->MaterialAsset->NormalScale, 0.01f, "%.2f", 0.0f, 4.0f, f)) {
+                        ownMaterial();
+                        mr->MaterialAsset->NormalScale = f;
+                    }
+                    if ((mr->MaterialAsset->AlbedoMap || mr->MaterialAsset->NormalMap) && visible("Tiling")) {
                         rowBegin("Tiling");
                         Vec3 tiling(mr->MaterialAsset->Tiling.x, mr->MaterialAsset->Tiling.y, 0.0f);
                         const float fw = (vw - 3) / 2.0f;
@@ -663,7 +719,7 @@ void EditorApp::DrawProperties(UIContext& ui, float x, float y, float w, float h
                     Vec3 em;
                     const Vec3 curEm = mr->MaterialAsset->Emissive;
                     if (vec3Row("Emissive", "glow", curEm, 0.02f, "%.2f", 0.0f, 100.0f, em)) { ownMaterial(); mr->MaterialAsset->Emissive = em; }
-                    bool b;
+                    if (boolRow("Two Sided", "twosided", mr->MaterialAsset->DoubleSided, b)) { ownMaterial(); mr->MaterialAsset->DoubleSided = b; }
                     if (boolRow("Cast Shadow", "shadow", mr->MaterialAsset->CastShadows, b)) { ownMaterial(); mr->MaterialAsset->CastShadows = b; }
                     if (boolRow("Unlit", "unlit", mr->MaterialAsset->Unlit, b)) { ownMaterial(); mr->MaterialAsset->Unlit = b; }
                 }

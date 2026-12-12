@@ -19,6 +19,7 @@ namespace {
 const Source s_Shaders[] = {
     {"Lit", GLSL::LitVS, GLSL::LitFS, HLSL::Lit},
     {"Shadow", GLSL::ShadowVS, GLSL::ShadowFS, HLSL::Shadow},
+    {"ShadowMasked", GLSL::ShadowMaskedVS, GLSL::ShadowMaskedFS, HLSL::ShadowMasked},
     {"Line", GLSL::LineVS, GLSL::LineFS, HLSL::Line},
     {"Sky", GLSL::FullscreenVS, GLSL::SkyFS, HLSL::Sky},
     {"SSAO", GLSL::FullscreenVS, GLSL::SSAOFS, HLSL::SSAO},
@@ -26,6 +27,9 @@ const Source s_Shaders[] = {
     {"BloomDown", GLSL::FullscreenVS, GLSL::BloomDownFS, HLSL::BloomDown},
     {"BloomUp", GLSL::FullscreenVS, GLSL::BloomUpFS, HLSL::BloomUp},
     {"Composite", GLSL::FullscreenVS, GLSL::CompositeFS, HLSL::Composite},
+    {"LumDown", GLSL::FullscreenVS, GLSL::LumDownFS, HLSL::LumDown},
+    {"LumAverage", GLSL::FullscreenVS, GLSL::LumAverageFS, HLSL::LumAverage},
+    {"LumAdapt", GLSL::FullscreenVS, GLSL::LumAdaptFS, HLSL::LumAdapt},
     {"FXAA", GLSL::FullscreenVS, GLSL::FXAAFS, HLSL::FXAA},
     {"Upscale", GLSL::FullscreenVS, GLSL::UpscaleFS, HLSL::Upscale},
     {"Sharpen", GLSL::FullscreenVS, GLSL::SharpenFS, HLSL::Sharpen},

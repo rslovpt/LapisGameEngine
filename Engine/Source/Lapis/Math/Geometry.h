@@ -100,6 +100,26 @@ inline bool RayIntersectsSphere(const Ray& ray, const Sphere& s, float& tHit) {
     return true;
 }
 
+// Moller-Trumbore, both faces. `d` need not be normalized: tHit is in units
+// of d (so a ray moved into an object's space keeps its world distances).
+inline bool RayIntersectsTriangle(const Vec3& o, const Vec3& d, const Vec3& a, const Vec3& b, const Vec3& c, float& tHit) {
+    const Vec3 e1 = b - a, e2 = c - a;
+    const Vec3 p = Cross(d, e2);
+    const float det = Dot(e1, p);
+    if (std::fabs(det) < 1e-12f) return false;
+    const float inv = 1.0f / det;
+    const Vec3 s = o - a;
+    const float u = Dot(s, p) * inv;
+    if (u < 0.0f || u > 1.0f) return false;
+    const Vec3 q = Cross(s, e1);
+    const float v = Dot(d, q) * inv;
+    if (v < 0.0f || u + v > 1.0f) return false;
+    const float t = Dot(e2, q) * inv;
+    if (t < 0.0f) return false;
+    tHit = t;
+    return true;
+}
+
 inline bool RayIntersectsPlane(const Ray& ray, const Plane& p, float& tHit) {
     const float denom = Dot(p.Normal, ray.Direction);
     if (std::fabs(denom) < EPSILON) return false;
